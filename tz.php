@@ -1,1482 +1,1126 @@
 <?php
-/* ---------------------------------------------------- */
-/* 程序名称: PHP探针-Yahei
-/* 程序功能: 探测系统的Web服务器运行环境
-/* 程序开发: Yahei.Net
-/* 联系方式: info@Yahei.net
-/* Date: 1970-01-01 / 2012-07-08
-/* ---------------------------------------------------- */
-/* 使用条款:
-/* 1.该软件免费使用.
-/* 2.禁止任何衍生版本.
-/* ---------------------------------------------------- */
-/* 感谢以下朋友为探针做出的贡献:
-/* zyypp,酷を龙卷风,龙智超,菊花肿了,闲人,Clare Lou,hotsnow
-/* 二戒,yexinzhu,wangyu1314,Kokgog,gibyasus,黃子珅,A大,huli
-/* 小松,charwin,华景网络
-/* 您可能是下一个?
-/* ---------------------------------------------------- */
-error_reporting(0); //抑制所有错误信息
-@header("content-Type: text/html; charset=utf-8"); //语言强制
-ob_start();
-date_default_timezone_set('Asia/Shanghai');//此句用于消除时间差
+/* ================================================================= */
+/*  ★★★ 安全配置 —— 部署前务必修改，切勿公网裸奔 ★★★                 */
+/* ------------------------------------------------------------------- */
+/*  把下面 PROBE_PASSWORD 的值 'admin888' 改成你自己的强密码。         */
+/*  不改密码 = 任何能访问该 URL 的人都能登录并查看你的服务器环境。     */
+/*                                                                   */
+/*  再次强调：本探针【不适合直接暴露公网】。即使设置了密码，也请配合  */
+/*  HTTPS、防火墙 / IP 白名单一起使用。密码为明文常量比对，长期公网   */
+/*  暴露存在被撞库与中间人窃听风险；不需要时请删除本文件。             */
+/* ================================================================= */
+const PROBE_PASSWORD    = 'admin888';   // ←←← 改成你自己的强密码！
+const PROBE_SESSION_TTL = 10800;        // 登录会话有效期（秒），默认 3 小时
+const PROBE_TOKEN_TTL   = 600;          // phpinfo 等敏感页临时密钥有效期（秒）
 
-$title = '雅黑PHP探针[简体版]';
-$version = "v0.4.7"; //版本号
-
-define('HTTP_HOST', preg_replace('~^www\.~i', '', $_SERVER['HTTP_HOST']));
-
-$time_start = microtime_float();
-
-function memory_usage() 
-{
-	$memory	 = ( ! function_exists('memory_get_usage')) ? '0' : round(memory_get_usage()/1024/1024, 2).'MB';
-	return $memory;
-}
-
-// 计时
-function microtime_float() 
-{
-	$mtime = microtime();
-	$mtime = explode(' ', $mtime);
-	return $mtime[1] + $mtime[0];
-}
+/**
+ * PHP 探针（现代化重写版 · PHP 8）
+ * -------------------------------------------------------------------
+ * 基于雅黑 PHP 探针 v0.4.7 重制：单文件、零外部依赖、响应式、实时刷新。
+ *
+ * 相比原版的关键修复：
+ *  - 修复 PHP 8 致命错误：eregi()、$_SERVER[PHP_SELF] 裸常量、<? 短标签、mysql_*
+ *  - 所有超全局访问改用 null 合并，杜绝 Undefined index/constant
+ *  - 移除 jQuery 1.7 CDN（站点已失效）与 api.yahei.net 远程图表（已失效）
+ *    → 全部改为原生 fetch 轮询 + CSS 原生绘制，静态资源彻底本地化
+ *  - 移动端响应式布局（viewport / 自适应网格 / 横向滚动表格 / 深浅色模式）
+ *  - 过时检查项更新为 PHP 8 相关项（safe_mode/magic_quotes/mcrypt 等已废弃）
+ */
 
-//单位转换
-function formatsize($size) 
-{
-	$danwei=array(' B ',' K ',' M ',' G ',' T ');
-	$allsize=array();
-	$i=0;
+error_reporting(E_ALL);
+// 先捕获服务器真实配置用于如实展示，再抑制本次探针自身输出中的告警（避免污染页面）。
+$iniDisplayErrors = (string)ini_get('display_errors');
+ini_set('display_errors', '0');
+ini_set('log_errors', '0');
+header('Content-Type: text/html; charset=UTF-8');
+header('X-Robots-Tag: noindex, nofollow'); // 禁止搜索引擎收录探针
 
-	for($i = 0; $i <5; $i++) 
-	{
-		if(floor($size/pow(1024,$i))==0){break;}
-	}
+date_default_timezone_set('Asia/Shanghai');
 
-	for($l = $i-1; $l >=0; $l--) 
-	{
-		$allsize1[$l]=floor($size/pow(1024,$l));
-		$allsize[$l]=$allsize1[$l]-$allsize1[$l+1]*1024;
-	}
+const PROBE_TITLE   = 'PHP 环境探针';
+const PROBE_VERSION = 'v1.0.0';
 
-	$len=count($allsize);
+$self = (string)($_SERVER['SCRIPT_NAME'] ?? $_SERVER['PHP_SELF'] ?? '/tz.php');
+$act  = (string)($_GET['act'] ?? $_POST['act'] ?? '');
 
-	for($j = $len-1; $j >=0; $j--) 
-	{
-		$fsize=$fsize.$allsize[$j].$danwei[$j];
-	}	
-	return $fsize;
-}
-
-function valid_email($str) 
-{
-	return ( ! preg_match("/^([a-z0-9\+_\-]+)(\.[a-z0-9\+_\-]+)*@([a-z0-9\-]+\.)+[a-z]{2,6}$/ix", $str)) ? FALSE : TRUE;
-}
-
-//检测PHP设置参数
-function show($varName)
-{
-	switch($result = get_cfg_var($varName))
-	{
-		case 0:
-			return '<font color="red">×</font>';
-		break;
-		
-		case 1:
-			return '<font color="green">√</font>';
-		break;
-		
-		default:
-			return $result;
-		break;
-	}
-}
-
-//保留服务器性能测试结果
-$valInt = isset($_POST['pInt']) ? $_POST['pInt'] : "未测试";
-$valFloat = isset($_POST['pFloat']) ? $_POST['pFloat'] : "未测试";
-$valIo = isset($_POST['pIo']) ? $_POST['pIo'] : "未测试";
-
-if ($_GET['act'] == "phpinfo") 
-{
-	phpinfo();
-	exit();
-} 
-elseif($_POST['act'] == "整型测试")
-{
-	$valInt = test_int();
-} 
-elseif($_POST['act'] == "浮点测试")
-{
-	$valFloat = test_float();
-} 
-elseif($_POST['act'] == "IO测试")
-{
-	$valIo = test_io();
-} 
-//网速测试-开始
-elseif($_POST['act']=="开始测试")
-{
-?>
-	<script language="javascript" type="text/javascript">
-		var acd1;
-		acd1 = new Date();
-		acd1ok=acd1.getTime();
-	</script>
-	<?php
-	for($i=1;$i<=100000;$i++)
-	{
-		echo "<!--567890#########0#########0#########0#########0#########0#########0#########0#########012345-->";
-	}
-	?>
-	<script language="javascript" type="text/javascript">
-		var acd2;
-		acd2 = new Date();
-		acd2ok=acd2.getTime();
-		window.location = '?speed=' +(acd2ok-acd1ok)+'#w_networkspeed';
-	</script>
-<?php
-}
-//网速测试-结束
-elseif($_GET['act'] == "Function")
-{
-	$arr = get_defined_functions();
-	Function php()
-	{
-	}
-	echo "<pre>";
-	Echo "这里显示系统所支持的所有函数,和自定义函数\n";
-	print_r($arr);
-	echo "</pre>";
-	exit();
-}elseif($_GET['act'] == "disable_functions")
-{
-	$disFuns=get_cfg_var("disable_functions");
-	if(empty($disFuns))
-	{
-		$arr = '<font color=red>×</font>';
-	}
-	else
-	{ 
-		$arr = $disFuns;
-	}
-	Function php()
-	{
-	}
-	echo "<pre>";
-	Echo "这里显示系统被禁用的函数\n";
-	print_r($arr);
-	echo "</pre>";
-	exit();
-}
-
-//MySQL检测
-if ($_POST['act'] == 'MySQL检测')
-{
-	$host = isset($_POST['host']) ? trim($_POST['host']) : '';
-	$port = isset($_POST['port']) ? (int) $_POST['port'] : '';
-	$login = isset($_POST['login']) ? trim($_POST['login']) : '';
-	$password = isset($_POST['password']) ? trim($_POST['password']) : '';
-	$host = preg_match('~[^a-z0-9\-\.]+~i', $host) ? '' : $host;
-	$port = intval($port) ? intval($port) : '';
-	$login = preg_match('~[^a-z0-9\_\-]+~i', $login) ? '' : htmlspecialchars($login);
-	$password = is_string($password) ? htmlspecialchars($password) : '';
-}
-elseif ($_POST['act'] == '函数检测')
-{
-	$funRe = "函数".$_POST['funName']."支持状况检测结果：".isfun1($_POST['funName']);
-} 
-elseif ($_POST['act'] == '邮件检测')
-{
-	$mailRe = "邮件发送检测结果：发送";
-	if($_SERVER['SERVER_PORT']==80){$mailContent = "http://".$_SERVER['SERVER_NAME'].($_SERVER['PHP_SELF'] ? $_SERVER['PHP_SELF'] : $_SERVER['SCRIPT_NAME']);}
-	else{$mailContent = "http://".$_SERVER['SERVER_NAME'].":".$_SERVER['SERVER_PORT'].($_SERVER['PHP_SELF'] ? $_SERVER['PHP_SELF'] : $_SERVER['SCRIPT_NAME']);}
-	$mailRe .= (false !== @mail($_POST["mailAdd"], $mailContent, "This is a test mail!")) ? "完成":"失败";
-}
+/* ================================================================= */
+/* 工具函数                                                          */
+/* ================================================================= */
 
-//网络速度测试
-if(isset($_POST['speed']))
+/** HTML 转义（所有外部/用户可控输出一律过此函数） */
+function e(mixed $s): string
 {
-	$speed=round(100/($_POST['speed']/1000),2);
-}
-elseif($_GET['speed']=="0")
-{
-	$speed=6666.67;
-}
-elseif(isset($_GET['speed']) and $_GET['speed']>0)
-{
-	$speed=round(100/($_GET['speed']/1000),2); //下载速度：$speed kb/s
-}
-else
-{
-	$speed="<font color=\"red\">&nbsp;未探测&nbsp;</font>";
-}	
-	
-	
-// 检测函数支持
-function isfun($funName = '')
-{
-    if (!$funName || trim($funName) == '' || preg_match('~[^a-z0-9\_]+~i', $funName, $tmp)) return '错误';
-	return (false !== function_exists($funName)) ? '<font color="green">√</font>' : '<font color="red">×</font>';
-}
-function isfun1($funName = '')
-{
-    if (!$funName || trim($funName) == '' || preg_match('~[^a-z0-9\_]+~i', $funName, $tmp)) return '错误';
-	return (false !== function_exists($funName)) ? '√' : '×';
-}
-
-//整数运算能力测试
-function test_int()
-{
-	$timeStart = gettimeofday();
-	for($i = 0; $i < 3000000; $i++)
-	{
-		$t = 1+1;
-	}
-	$timeEnd = gettimeofday();
-	$time = ($timeEnd["usec"]-$timeStart["usec"])/1000000+$timeEnd["sec"]-$timeStart["sec"];
-	$time = round($time, 3)."秒";
-	return $time;
-}
-
-//浮点运算能力测试
-function test_float()
-{
-	//得到圆周率值
-	$t = pi();
-	$timeStart = gettimeofday();
-
-	for($i = 0; $i < 3000000; $i++)
-	{
-		//开平方
-		sqrt($t);
-	}
-
-	$timeEnd = gettimeofday();
-	$time = ($timeEnd["usec"]-$timeStart["usec"])/1000000+$timeEnd["sec"]-$timeStart["sec"];
-	$time = round($time, 3)."秒";
-	return $time;
-}
-
-//IO能力测试
-function test_io()
-{
-	$fp = @fopen(PHPSELF, "r");
-	$timeStart = gettimeofday();
-	for($i = 0; $i < 10000; $i++) 
-	{
-		@fread($fp, 10240);
-		@rewind($fp);
-	}
-	$timeEnd = gettimeofday();
-	@fclose($fp);
-	$time = ($timeEnd["usec"]-$timeStart["usec"])/1000000+$timeEnd["sec"]-$timeStart["sec"];
-	$time = round($time, 3)."秒";
-	return($time);
+    return htmlspecialchars((string)$s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
-function GetCoreInformation() {$data = file('/proc/stat');$cores = array();foreach( $data as $line ) {if( preg_match('/^cpu[0-9]/', $line) ){$info = explode(' ', $line);$cores[]=array('user'=>$info[1],'nice'=>$info[2],'sys' => $info[3],'idle'=>$info[4],'iowait'=>$info[5],'irq' => $info[6],'softirq' => $info[7]);}}return $cores;}
-function GetCpuPercentages($stat1, $stat2) {if(count($stat1)!==count($stat2)){return;}$cpus=array();for( $i = 0, $l = count($stat1); $i < $l; $i++) {	$dif = array();	$dif['user'] = $stat2[$i]['user'] - $stat1[$i]['user'];$dif['nice'] = $stat2[$i]['nice'] - $stat1[$i]['nice'];	$dif['sys'] = $stat2[$i]['sys'] - $stat1[$i]['sys'];$dif['idle'] = $stat2[$i]['idle'] - $stat1[$i]['idle'];$dif['iowait'] = $stat2[$i]['iowait'] - $stat1[$i]['iowait'];$dif['irq'] = $stat2[$i]['irq'] - $stat1[$i]['irq'];$dif['softirq'] = $stat2[$i]['softirq'] - $stat1[$i]['softirq'];$total = array_sum($dif);$cpu = array();foreach($dif as $x=>$y) $cpu[$x] = round($y / $total * 100, 2);$cpus['cpu' . $i] = $cpu;}return $cpus;}
-$stat1 = GetCoreInformation();sleep(1);$stat2 = GetCoreInformation();$data = GetCpuPercentages($stat1, $stat2);
-$cpu_show = $data['cpu0']['user']."%us,  ".$data['cpu0']['sys']."%sy,  ".$data['cpu0']['nice']."%ni, ".$data['cpu0']['idle']."%id,  ".$data['cpu0']['iowait']."%wa,  ".$data['cpu0']['irq']."%irq,  ".$data['cpu0']['softirq']."%softirq";
-function makeImageUrl($title, $data) {$api='http://api.yahei.net/tz/cpu_show.php?id=';$url.=$data['user'].',';$url.=$data['nice'].',';$url.=$data['sys'].',';$url.=$data['idle'].',';$url.=$data['iowait'];$url.='&chdl=User|Nice|Sys|Idle|Iowait&chdlp=b&chl=';$url.=$data['user'].'%25|';$url.=$data['nice'].'%25|';$url.=$data['sys'].'%25|';$url.=$data['idle'].'%25|';$url.=$data['iowait'].'%25';$url.='&chtt=Core+'.$title;return $api.base64_encode($url);}
-if($_GET['act'] == "cpu_percentage"){echo "<center><b><font face='Microsoft YaHei' color='#666666' size='3'>图片加载慢，请耐心等待！</font></b><br /><br />";foreach( $data as $k => $v ) {echo '<img src="' . makeImageUrl( $k, $v ) . '" style="width:360px;height:240px;border: #CCCCCC 1px solid;background: #FFFFFF;margin:5px;padding:5px;" />';}echo "</center>";exit();}
-
-// 根据不同系统取得CPU相关信息
-switch(PHP_OS)
-{
-	case "Linux":
-		$sysReShow = (false !== ($sysInfo = sys_linux()))?"show":"none";
-	break;
-	
-	case "FreeBSD":
-		$sysReShow = (false !== ($sysInfo = sys_freebsd()))?"show":"none";
-	break;
-/*	
-	case "WINNT":
-		$sysReShow = (false !== ($sysInfo = sys_windows()))?"show":"none";
-	break;
-*/	
-	default:
-	break;
-}
-
-//linux系统探测
-function sys_linux()
-{
-    // CPU
-    if (false === ($str = @file("/proc/cpuinfo"))) return false;
-    $str = implode("", $str);
-    @preg_match_all("/model\s+name\s{0,}\:+\s{0,}([\w\s\)\(\@.-]+)([\r\n]+)/s", $str, $model);
-    @preg_match_all("/cpu\s+MHz\s{0,}\:+\s{0,}([\d\.]+)[\r\n]+/", $str, $mhz);
-    @preg_match_all("/cache\s+size\s{0,}\:+\s{0,}([\d\.]+\s{0,}[A-Z]+[\r\n]+)/", $str, $cache);
-    @preg_match_all("/bogomips\s{0,}\:+\s{0,}([\d\.]+)[\r\n]+/", $str, $bogomips);
-    if (false !== is_array($model[1]))
-	{
-        $res['cpu']['num'] = sizeof($model[1]);
-		/*
-        for($i = 0; $i < $res['cpu']['num']; $i++)
-        {
-            $res['cpu']['model'][] = $model[1][$i].'&nbsp;('.$mhz[1][$i].')';
-            $res['cpu']['mhz'][] = $mhz[1][$i];
-            $res['cpu']['cache'][] = $cache[1][$i];
-            $res['cpu']['bogomips'][] = $bogomips[1][$i];
-        }*/
-		if($res['cpu']['num']==1)
-			$x1 = '';
-		else
-			$x1 = ' ×'.$res['cpu']['num'];
-		$mhz[1][0] = ' | 频率:'.$mhz[1][0];
-		$cache[1][0] = ' | 二级缓存:'.$cache[1][0];
-		$bogomips[1][0] = ' | Bogomips:'.$bogomips[1][0];
-		$res['cpu']['model'][] = $model[1][0].$mhz[1][0].$cache[1][0].$bogomips[1][0].$x1;
-        if (false !== is_array($res['cpu']['model'])) $res['cpu']['model'] = implode("<br />", $res['cpu']['model']);
-        if (false !== is_array($res['cpu']['mhz'])) $res['cpu']['mhz'] = implode("<br />", $res['cpu']['mhz']);
-        if (false !== is_array($res['cpu']['cache'])) $res['cpu']['cache'] = implode("<br />", $res['cpu']['cache']);
-        if (false !== is_array($res['cpu']['bogomips'])) $res['cpu']['bogomips'] = implode("<br />", $res['cpu']['bogomips']);
-	}
-
-    // NETWORK
-
-    // UPTIME
-    if (false === ($str = @file("/proc/uptime"))) return false;
-    $str = explode(" ", implode("", $str));
-    $str = trim($str[0]);
-    $min = $str / 60;
-    $hours = $min / 60;
-    $days = floor($hours / 24);
-    $hours = floor($hours - ($days * 24));
-    $min = floor($min - ($days * 60 * 24) - ($hours * 60));
-    if ($days !== 0) $res['uptime'] = $days."天";
-    if ($hours !== 0) $res['uptime'] .= $hours."小时";
-    $res['uptime'] .= $min."分钟";
-
-    // MEMORY
-    if (false === ($str = @file("/proc/meminfo"))) return false;
-    $str = implode("", $str);
-    preg_match_all("/MemTotal\s{0,}\:+\s{0,}([\d\.]+).+?MemFree\s{0,}\:+\s{0,}([\d\.]+).+?Cached\s{0,}\:+\s{0,}([\d\.]+).+?SwapTotal\s{0,}\:+\s{0,}([\d\.]+).+?SwapFree\s{0,}\:+\s{0,}([\d\.]+)/s", $str, $buf);
-	preg_match_all("/Buffers\s{0,}\:+\s{0,}([\d\.]+)/s", $str, $buffers);
-
-    $res['memTotal'] = round($buf[1][0]/1024, 2);
-    $res['memFree'] = round($buf[2][0]/1024, 2);
-    $res['memBuffers'] = round($buffers[1][0]/1024, 2);
-	$res['memCached'] = round($buf[3][0]/1024, 2);
-    $res['memUsed'] = $res['memTotal']-$res['memFree'];
-    $res['memPercent'] = (floatval($res['memTotal'])!=0)?round($res['memUsed']/$res['memTotal']*100,2):0;
-
-    $res['memRealUsed'] = $res['memTotal'] - $res['memFree'] - $res['memCached'] - $res['memBuffers']; //真实内存使用
-	$res['memRealFree'] = $res['memTotal'] - $res['memRealUsed']; //真实空闲
-    $res['memRealPercent'] = (floatval($res['memTotal'])!=0)?round($res['memRealUsed']/$res['memTotal']*100,2):0; //真实内存使用率
-
-	$res['memCachedPercent'] = (floatval($res['memCached'])!=0)?round($res['memCached']/$res['memTotal']*100,2):0; //Cached内存使用率
-
-    $res['swapTotal'] = round($buf[4][0]/1024, 2);
-    $res['swapFree'] = round($buf[5][0]/1024, 2);
-    $res['swapUsed'] = round($res['swapTotal']-$res['swapFree'], 2);
-    $res['swapPercent'] = (floatval($res['swapTotal'])!=0)?round($res['swapUsed']/$res['swapTotal']*100,2):0;
-
-    // LOAD AVG
-    if (false === ($str = @file("/proc/loadavg"))) return false;
-    $str = explode(" ", implode("", $str));
-    $str = array_chunk($str, 4);
-    $res['loadAvg'] = implode(" ", $str[0]);
-
-    return $res;
-}
-
-//FreeBSD系统探测
-function sys_freebsd()
-{
-	//CPU
-	if (false === ($res['cpu']['num'] = get_key("hw.ncpu"))) return false;
-	$res['cpu']['model'] = get_key("hw.model");
-	//LOAD AVG
-	if (false === ($res['loadAvg'] = get_key("vm.loadavg"))) return false;
-	//UPTIME
-	if (false === ($buf = get_key("kern.boottime"))) return false;
-	$buf = explode(' ', $buf);
-	$sys_ticks = time() - intval($buf[3]);
-	$min = $sys_ticks / 60;
-	$hours = $min / 60;
-	$days = floor($hours / 24);
-	$hours = floor($hours - ($days * 24));
-	$min = floor($min - ($days * 60 * 24) - ($hours * 60));
-	if ($days !== 0) $res['uptime'] = $days."天";
-	if ($hours !== 0) $res['uptime'] .= $hours."小时";
-	$res['uptime'] .= $min."分钟";
-	//MEMORY
-	if (false === ($buf = get_key("hw.physmem"))) return false;
-	$res['memTotal'] = round($buf/1024/1024, 2);
-
-	$str = get_key("vm.vmtotal");
-	preg_match_all("/\nVirtual Memory[\:\s]*\(Total[\:\s]*([\d]+)K[\,\s]*Active[\:\s]*([\d]+)K\)\n/i", $str, $buff, PREG_SET_ORDER);
-	preg_match_all("/\nReal Memory[\:\s]*\(Total[\:\s]*([\d]+)K[\,\s]*Active[\:\s]*([\d]+)K\)\n/i", $str, $buf, PREG_SET_ORDER);
-
-	$res['memRealUsed'] = round($buf[0][2]/1024, 2);
-	$res['memCached'] = round($buff[0][2]/1024, 2);
-	$res['memUsed'] = round($buf[0][1]/1024, 2) + $res['memCached'];
-	$res['memFree'] = $res['memTotal'] - $res['memUsed'];
-	$res['memPercent'] = (floatval($res['memTotal'])!=0)?round($res['memUsed']/$res['memTotal']*100,2):0;
-
-	$res['memRealPercent'] = (floatval($res['memTotal'])!=0)?round($res['memRealUsed']/$res['memTotal']*100,2):0;
-
-	return $res;
-}
-
-//取得参数值 FreeBSD
-function get_key($keyName)
-{
-	return do_command('sysctl', "-n $keyName");
-}
-
-//确定执行文件位置 FreeBSD
-function find_command($commandName)
-{
-	$path = array('/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/local/bin', '/usr/local/sbin');
-	foreach($path as $p) 
-	{
-		if (@is_executable("$p/$commandName")) return "$p/$commandName";
-	}
-	return false;
-}
-
-//执行系统命令 FreeBSD
-function do_command($commandName, $args)
-{
-	$buffer = "";
-	if (false === ($command = find_command($commandName))) return false;
-	if ($fp = @popen("$command $args", 'r')) 
-	{
-		while (!@feof($fp))
-		{
-			$buffer .= @fgets($fp, 4096);
-		}
-		return trim($buffer);
-	}
-	return false;
-}
-
-//windows系统探测
-function sys_windows()
-{
-	if (PHP_VERSION >= 5)
-	{
-		$objLocator = new COM("WbemScripting.SWbemLocator");
-		$wmi = $objLocator->ConnectServer();
-		$prop = $wmi->get("Win32_PnPEntity");
-	}
-	else
-	{
-		return false;
-	}
-
-	//CPU
-	$cpuinfo = GetWMI($wmi,"Win32_Processor", array("Name","L2CacheSize","NumberOfCores"));
-	$res['cpu']['num'] = $cpuinfo[0]['NumberOfCores'];
-	if (null == $res['cpu']['num']) 
-	{
-		$res['cpu']['num'] = 1;
-	}/*
-	for ($i=0;$i<$res['cpu']['num'];$i++)
-	{
-		$res['cpu']['model'] .= $cpuinfo[0]['Name']."<br />";
-		$res['cpu']['cache'] .= $cpuinfo[0]['L2CacheSize']."<br />";
-	}*/
-	$cpuinfo[0]['L2CacheSize'] = ' ('.$cpuinfo[0]['L2CacheSize'].')';
-	if($res['cpu']['num']==1)
-		$x1 = '';
-	else
-		$x1 = ' ×'.$res['cpu']['num'];
-	$res['cpu']['model'] = $cpuinfo[0]['Name'].$cpuinfo[0]['L2CacheSize'].$x1;
-	// SYSINFO
-	$sysinfo = GetWMI($wmi,"Win32_OperatingSystem", array('LastBootUpTime','TotalVisibleMemorySize','FreePhysicalMemory','Caption','CSDVersion','SerialNumber','InstallDate'));
-	$sysinfo[0]['Caption']=iconv('GBK', 'UTF-8',$sysinfo[0]['Caption']);
-	$sysinfo[0]['CSDVersion']=iconv('GBK', 'UTF-8',$sysinfo[0]['CSDVersion']);
-	$res['win_n'] = $sysinfo[0]['Caption']." ".$sysinfo[0]['CSDVersion']." 序列号:{$sysinfo[0]['SerialNumber']} 于".date('Y年m月d日H:i:s',strtotime(substr($sysinfo[0]['InstallDate'],0,14)))."安装";
-	//UPTIME
-	$res['uptime'] = $sysinfo[0]['LastBootUpTime'];
-
-	$sys_ticks = 3600*8 + time() - strtotime(substr($res['uptime'],0,14));
-	$min = $sys_ticks / 60;
-	$hours = $min / 60;
-	$days = floor($hours / 24);
-	$hours = floor($hours - ($days * 24));
-	$min = floor($min - ($days * 60 * 24) - ($hours * 60));
-	if ($days !== 0) $res['uptime'] = $days."天";
-	if ($hours !== 0) $res['uptime'] .= $hours."小时";
-	$res['uptime'] .= $min."分钟";
-
-	//MEMORY
-	$res['memTotal'] = round($sysinfo[0]['TotalVisibleMemorySize']/1024,2);
-	$res['memFree'] = round($sysinfo[0]['FreePhysicalMemory']/1024,2);
-	$res['memUsed'] = $res['memTotal']-$res['memFree'];	//上面两行已经除以1024,这行不用再除了
-	$res['memPercent'] = round($res['memUsed'] / $res['memTotal']*100,2);
-
-	$swapinfo = GetWMI($wmi,"Win32_PageFileUsage", array('AllocatedBaseSize','CurrentUsage'));
-
-	// LoadPercentage
-	$loadinfo = GetWMI($wmi,"Win32_Processor", array("LoadPercentage"));
-	$res['loadAvg'] = $loadinfo[0]['LoadPercentage'];
-
-	return $res;
-}
-
-function GetWMI($wmi,$strClass, $strValue = array())
-{
-	$arrData = array();
-
-	$objWEBM = $wmi->Get($strClass);
-	$arrProp = $objWEBM->Properties_;
-	$arrWEBMCol = $objWEBM->Instances_();
-	foreach($arrWEBMCol as $objItem) 
-	{
-		@reset($arrProp);
-		$arrInstance = array();
-		foreach($arrProp as $propItem) 
-		{
-			eval("\$value = \$objItem->" . $propItem->Name . ";");
-			if (empty($strValue)) 
-			{
-				$arrInstance[$propItem->Name] = trim($value);
-			} 
-			else
-			{
-				if (in_array($propItem->Name, $strValue)) 
-				{
-					$arrInstance[$propItem->Name] = trim($value);
-				}
-			}
-		}
-		$arrData[] = $arrInstance;
-	}
-	return $arrData;
-}
-
-//比例条
-function bar($percent)
-{
-?>
-	<div class="bar"><div class="barli" style="width:<?php echo $percent?>%">&nbsp;</div></div>
-<?php
-}
-
-$uptime = $sysInfo['uptime']; //在线时间
-$stime = date('Y-m-d H:i:s'); //系统当前时间
-
-//硬盘
-$dt = round(@disk_total_space(".")/(1024*1024*1024),3); //总
-$df = round(@disk_free_space(".")/(1024*1024*1024),3); //可用
-$du = $dt-$df; //已用
-$hdPercent = (floatval($dt)!=0)?round($du/$dt*100,2):0;
-
-$load = $sysInfo['loadAvg'];	//系统负载
-
-
-//判断内存如果小于1G，就显示M，否则显示G单位
-if($sysInfo['memTotal']<1024)
+/** 读取 php.ini 配置项，空值显示占位符 */
+function cfg(string $key): string
 {
-	$memTotal = $sysInfo['memTotal']." M";
-	$mt = $sysInfo['memTotal']." M";
-	$mu = $sysInfo['memUsed']." M";
-	$mf = $sysInfo['memFree']." M";
-	$mc = $sysInfo['memCached']." M";	//cache化内存
-	$mb = $sysInfo['memBuffers']." M";	//缓冲
-	$st = $sysInfo['swapTotal']." M";
-	$su = $sysInfo['swapUsed']." M";
-	$sf = $sysInfo['swapFree']." M";
-	$swapPercent = $sysInfo['swapPercent'];
-	$memRealUsed = $sysInfo['memRealUsed']." M"; //真实内存使用
-	$memRealFree = $sysInfo['memRealFree']." M"; //真实内存空闲
-	$memRealPercent = $sysInfo['memRealPercent']; //真实内存使用比率
-	$memPercent = $sysInfo['memPercent']; //内存总使用率
-	$memCachedPercent = $sysInfo['memCachedPercent']; //cache内存使用率
+    $v = ini_get($key);
+    if ($v === false || $v === '' || $v === null) {
+        return '—';
+    }
+    return (string)$v;
 }
-else
-{
-	$memTotal = round($sysInfo['memTotal']/1024,3)." G";
-	$mt = round($sysInfo['memTotal']/1024,3)." G";
-	$mu = round($sysInfo['memUsed']/1024,3)." G";
-	$mf = round($sysInfo['memFree']/1024,3)." G";
-	$mc = round($sysInfo['memCached']/1024,3)." G";
-	$mb = round($sysInfo['memBuffers']/1024,3)." G";
-	$st = round($sysInfo['swapTotal']/1024,3)." G";
-	$su = round($sysInfo['swapUsed']/1024,3)." G";
-	$sf = round($sysInfo['swapFree']/1024,3)." G";
-	$swapPercent = $sysInfo['swapPercent'];
-	$memRealUsed = round($sysInfo['memRealUsed']/1024,3)." G"; //真实内存使用
-	$memRealFree = round($sysInfo['memRealFree']/1024,3)." G"; //真实内存空闲
-	$memRealPercent = $sysInfo['memRealPercent']; //真实内存使用比率
-	$memPercent = $sysInfo['memPercent']; //内存总使用率
-	$memCachedPercent = $sysInfo['memCachedPercent']; //cache内存使用率
-}
-
-//网卡流量
-$strs = @file("/proc/net/dev"); 
-
-for ($i = 2; $i < count($strs); $i++ )
-{
-	preg_match_all( "/([^\s]+):[\s]{0,}(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/", $strs[$i], $info );
-	$NetOutSpeed[$i] = $info[10][0];
-	$NetInputSpeed[$i] = $info[2][0];
-	$NetInput[$i] = formatsize($info[2][0]);
-	$NetOut[$i]  = formatsize($info[10][0]);
-}
 
-//ajax调用实时刷新
-if ($_GET['act'] == "rt")
-{
-	$arr=array('useSpace'=>"$du",'freeSpace'=>"$df",'hdPercent'=>"$hdPercent",'barhdPercent'=>"$hdPercent%",'TotalMemory'=>"$mt",'UsedMemory'=>"$mu",'FreeMemory'=>"$mf",'CachedMemory'=>"$mc",'Buffers'=>"$mb",'TotalSwap'=>"$st",'swapUsed'=>"$su",'swapFree'=>"$sf",'loadAvg'=>"$load",'uptime'=>"$uptime",'freetime'=>"$freetime",'bjtime'=>"$bjtime",'stime'=>"$stime",'memRealPercent'=>"$memRealPercent",'memRealUsed'=>"$memRealUsed",'memRealFree'=>"$memRealFree",'memPercent'=>"$memPercent%",'memCachedPercent'=>"$memCachedPercent",'barmemCachedPercent'=>"$memCachedPercent%",'swapPercent'=>"$swapPercent",'barmemRealPercent'=>"$memRealPercent%",'barswapPercent'=>"$swapPercent%",'NetOut2'=>"$NetOut[2]",'NetOut3'=>"$NetOut[3]",'NetOut4'=>"$NetOut[4]",'NetOut5'=>"$NetOut[5]",'NetOut6'=>"$NetOut[6]",'NetOut7'=>"$NetOut[7]",'NetOut8'=>"$NetOut[8]",'NetOut9'=>"$NetOut[9]",'NetOut10'=>"$NetOut[10]",'NetInput2'=>"$NetInput[2]",'NetInput3'=>"$NetInput[3]",'NetInput4'=>"$NetInput[4]",'NetInput5'=>"$NetInput[5]",'NetInput6'=>"$NetInput[6]",'NetInput7'=>"$NetInput[7]",'NetInput8'=>"$NetInput[8]",'NetInput9'=>"$NetInput[9]",'NetInput10'=>"$NetInput[10]",'NetOutSpeed2'=>"$NetOutSpeed[2]",'NetOutSpeed3'=>"$NetOutSpeed[3]",'NetOutSpeed4'=>"$NetOutSpeed[4]",'NetOutSpeed5'=>"$NetOutSpeed[5]",'NetInputSpeed2'=>"$NetInputSpeed[2]",'NetInputSpeed3'=>"$NetInputSpeed[3]",'NetInputSpeed4'=>"$NetInputSpeed[4]",'NetInputSpeed5'=>"$NetInputSpeed[5]");
-	$jarr=json_encode($arr); 
-	$_GET['callback'] = htmlspecialchars($_GET['callback']);
-	echo $_GET['callback'],'(',$jarr,')';
-	exit;
-}
-?>
-<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<html xmlns="http://www.w3.org/1999/xhtml">
+/** 布尔型配置项渲染为徽章（开/关） */
+function cfg_bool(string $key): string
+{
+    $v = strtolower(trim((string)ini_get($key)));
+    $on = in_array($v, ['1', 'on', 'true', 'yes'], true);
+    return badge($on, '开', '关');
+}
+
+/** 判断函数是否存在并返回徽章 HTML */
+function fn_ok(string $fn, string $yes = '支持', string $no = '不支持'): string
+{
+    return badge(function_exists($fn), $yes, $no);
+}
+
+/** 判断扩展是否加载并返回徽章 HTML */
+function ext_ok(string $ext, string $yes = '支持', string $no = '不支持'): string
+{
+    return badge(extension_loaded($ext), $yes, $no);
+}
+
+/** 安全截断（无 mbstring 时回退 substr，按字符近似处理 UTF-8） */
+function short(mixed $s, int $len = 60, string $cut = '…'): string
+{
+    $s = (string)$s;
+    if (function_exists('mb_strimwidth')) {
+        return mb_strimwidth($s, 0, $len, $cut);
+    }
+    if (function_exists('mb_substr')) {
+        return mb_strlen($s) > $len ? mb_substr($s, 0, $len) . $cut : $s;
+    }
+    return strlen($s) > $len ? substr($s, 0, $len) . $cut : $s;
+}
+
+/** 统一徽章输出 */
+function badge(bool $ok, string $yes = '√', string $no = '×'): string
+{
+    $cls = $ok ? 'badge ok' : 'badge no';
+    $txt = $ok ? $yes : $no;
+    return '<span class="' . $cls . '">' . e($txt) . '</span>';
+}
+
+/** 单位换算（自动 KB/MB/GB） */
+function fmt_bytes(int|float|null $bytes): string
+{
+    if ($bytes === null) {
+        return '—';
+    }
+    $b = (float)$bytes;
+    $units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+    $i = 0;
+    while ($b >= 1024 && $i < count($units) - 1) {
+        $b /= 1024;
+        $i++;
+    }
+    return ($i === 0 ? (string)(int)$b : number_format($b, 2)) . ' ' . $units[$i];
+}
+
+/** 秒 → 天/时/分 */
+function human_time(int $sec): string
+{
+    if ($sec <= 0) {
+        return '—';
+    }
+    $d = intdiv($sec, 86400);
+    $h = intdiv($sec % 86400, 3600);
+    $m = intdiv($sec % 3600, 60);
+    $p = [];
+    if ($d) {
+        $p[] = $d . ' 天';
+        if ($h) $p[] = $h . ' 小时';
+    } elseif ($h) {
+        $p[] = $h . ' 小时';
+        if ($m) $p[] = $m . ' 分钟';
+    } else {
+        $p[] = $m . ' 分钟';
+    }
+    return implode(' ', $p);
+}
+
+/* ================================================================= */
+/* 系统信息采集（抽取为独立函数，供主页面与实时接口共用）              */
+/* ================================================================= */
+
+/** 系统平均负载（跨平台） */
+function load_avg(): array
+{
+    if (function_exists('sys_getloadavg')) {
+        $l = @sys_getloadavg();
+        if (is_array($l)) {
+            // 统一两位小数，避免 3.00 被 float 压成 "3"
+            return [sprintf('%.2f', $l[0]), sprintf('%.2f', $l[1]), sprintf('%.2f', $l[2])];
+        }
+    }
+    return [];
+}
+
+/** Linux 内存信息：/proc/meminfo */
+function linux_mem(): array
+{
+    $raw = @file_get_contents('/proc/meminfo');
+    if ($raw === false) {
+        return [];
+    }
+    $grab = static function (string $k) use ($raw): ?int {
+        return preg_match('/^' . $k . ':\s+(\d+)/m', $raw, $m) ? (int)$m[1] * 1024 : null;
+    };
+    $total     = $grab('MemTotal');
+    $free      = $grab('MemFree');
+    $avail     = $grab('MemAvailable');
+    $buffers   = $grab('Buffers');
+    $cached    = $grab('Cached');
+    $swapTotal = $grab('SwapTotal');
+    $swapFree  = $grab('SwapFree');
+    if ($total === null) {
+        return [];
+    }
+    // 现代内核以 MemAvailable 为准；缺失时回退到 Free
+    $usable = $avail ?? $free ?? 0;
+    $used   = max(0, $total - $usable);
+    $realUsed = max(0, $total - ($free ?? 0) - ($cached ?? 0) - ($buffers ?? 0));
+    $swapUsed = max(0, ($swapTotal ?? 0) - ($swapFree ?? 0));
+    return [
+        'total'  => $total, 'used' => $used, 'free' => $usable,
+        'percent' => $total ? round($used / $total * 100, 1) : 0,
+        'cached' => $cached ?? 0, 'buffers' => $buffers ?? 0,
+        'realUsed' => $realUsed, 'realFree' => $total - $realUsed,
+        'realPercent' => $total ? round($realUsed / $total * 100, 1) : 0,
+        'swapTotal' => $swapTotal ?? 0, 'swapUsed' => $swapUsed, 'swapFree' => $swapFree ?? 0,
+        'swapPercent' => ($swapTotal ?? 0) ? round($swapUsed / $swapTotal * 100, 1) : 0,
+    ];
+}
+
+/** 单次 /proc/stat 采样 */
+function cpu_sample(): array
+{
+    $raw = @file_get_contents('/proc/stat');
+    if ($raw === false) {
+        return [];
+    }
+    $cores = [];
+    foreach (explode("\n", $raw) as $line) {
+        if (preg_match('/^cpu(\d*)\s+(.+)$/m', $line, $m)) {
+            $p = array_map('intval', preg_split('/\s+/', trim($m[2])));
+            $user = $p[0] ?? 0; $nice = $p[1] ?? 0; $system = $p[2] ?? 0;
+            $idle = $p[3] ?? 0; $iowait = $p[4] ?? 0;
+            $total = $user + $nice + $system + $idle + $iowait + ($p[5] ?? 0) + ($p[6] ?? 0) + ($p[7] ?? 0);
+            $cores[$m[1] === '' ? 'total' : (int)$m[1]] = [
+                'user' => $user, 'nice' => $nice, 'system' => $system,
+                'idle' => $idle, 'iowait' => $iowait, 'total' => $total,
+            ];
+        }
+    }
+    return $cores;
+}
+
+/** 单次磁盘 IO 累计采样（Linux /proc/diskstats，仅统计物理整盘） */
+function disk_io_sample(): array
+{
+    $raw = @file_get_contents('/proc/diskstats');
+    if ($raw === false) {
+        return [];
+    }
+    $per = [];
+    foreach (explode("\n", $raw) as $line) {
+        $p = preg_split('/\s+/', trim($line));
+        if (count($p) < 14) {
+            continue;
+        }
+        $name = $p[2];
+        // 仅物理整盘（排除分区、loop、dm 等，避免重复计数）
+        if (!preg_match('/^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+|hd[a-z]+)$/', $name)) {
+            continue;
+        }
+        // 字段 5=扇区读、9=扇区写；扇区固定 512 字节
+        $per[$name] = ['r' => (int)$p[5] * 512, 'w' => (int)$p[9] * 512];
+    }
+    return $per;
+}
+
+/** CPU% + 磁盘IO 合并采样。
+ *  优先用跨请求快照缓存：两次 rt 请求（≈1s 轮询间隔）之间做差分，
+ *  测量窗口 = 轮询间隔，远比 250ms 短窗平稳（避免空闲 CPU 的脉冲式读数）。
+ *  缓存缺失/过期（>30s）时回退为单请求内 250ms 双采样，并写入快照供下次使用。 */
+function usage_metrics(int $micro = 250000): array
+{
+    $empty = ['cpu' => [], 'io' => ['read' => 0, 'write' => 0, 'devices' => []]];
+    if (PHP_OS_FAMILY !== 'Linux') {
+        return $empty;
+    }
+    $file = sys_get_temp_dir() . '/.tz_probe_sample.json';
+    $cs2  = cpu_sample();
+    $io2  = disk_io_sample();
+    $t2   = microtime(true);
+
+    // 尝试跨请求差分
+    $raw = @file_get_contents($file);
+    if ($raw !== false) {
+        $prev = json_decode($raw, true);
+        if (is_array($prev)
+            && isset($prev['t'], $prev['cpu'], $prev['io'])
+            && ($t2 - (float)$prev['t']) > 0.05
+            && ($t2 - (float)$prev['t']) <= 30
+        ) {
+            @file_put_contents($file, json_encode(['t' => $t2, 'cpu' => $cs2, 'io' => $io2]), LOCK_EX);
+            return metrics_from_diff($prev['cpu'], $prev['io'], (float)$prev['t'], $cs2, $io2, $t2);
+        }
+    }
+
+    // 回退：单请求内短窗采样
+    $cs1 = $cs2;
+    $io1 = $io2;
+    $t1  = $t2;
+    usleep($micro);
+    $cs2 = cpu_sample();
+    $io2 = disk_io_sample();
+    $t2  = microtime(true);
+    @file_put_contents($file, json_encode(['t' => $t2, 'cpu' => $cs2, 'io' => $io2]), LOCK_EX);
+    return metrics_from_diff($cs1, $io1, $t1, $cs2, $io2, $t2);
+}
+
+/** 由两组快照计算 CPU% 与磁盘 IO 速率 */
+function metrics_from_diff(array $cs1, array $io1, float $t1, array $cs2, array $io2, float $t2): array
+{
+    $dt = max(0.01, $t2 - $t1);
+
+    $cpu = [];
+    foreach ($cs2 as $k => $s2) {
+        $s1 = $cs1[$k] ?? null;
+        if (!is_array($s1)) continue;
+        $dTotal = max(1, $s2['total'] - $s1['total']);
+        $busy = 100 - (($s2['idle'] - $s1['idle']) / $dTotal * 100);
+        $cpu[$k] = round(max(0, min(100, $busy)), 1);
+    }
+
+    $per = [];
+    $totR = 0.0;
+    $totW = 0.0;
+    foreach ($io2 as $name => $s2) {
+        $s1 = $io1[$name] ?? null;
+        if (!is_array($s1)) continue;
+        $r = max(0, $s2['r'] - $s1['r']) / $dt;
+        $w = max(0, $s2['w'] - $s1['w']) / $dt;
+        $totR += $r;
+        $totW += $w;
+        $per[$name] = ['read' => (int)round($r), 'write' => (int)round($w)];
+    }
+
+    return [
+        'cpu' => $cpu,
+        'io'  => ['read' => (int)round($totR), 'write' => (int)round($totW), 'devices' => $per],
+    ];
+}
+
+/** CPU 型号（Linux /proc/cpuinfo） */
+function cpu_model(): string
+{
+    if (PHP_OS_FAMILY === 'Linux') {
+        if (preg_match('/model name\s*:\s*(.+)/i', (string)@file_get_contents('/proc/cpuinfo'), $m)) {
+            return trim($m[1]);
+        }
+    }
+    return '—';
+}
+
+/** CPU 核心数 */
+function cpu_count(): int
+{
+    if (PHP_OS_FAMILY === 'Linux') {
+        $raw = (string)@file_get_contents('/proc/cpuinfo');
+        $n = substr_count(strtolower($raw), 'processor');
+        if ($n > 0) {
+            return $n;
+        }
+    }
+    return 1;
+}
+
+/** 系统运行时长（Linux /proc/uptime） */
+function uptime_info(): string
+{
+    if (PHP_OS_FAMILY === 'Linux') {
+        $raw = @file_get_contents('/proc/uptime');
+        if ($raw !== false && preg_match('/^([\d.]+)/', $raw, $m)) {
+            return human_time((int)$m[1]);
+        }
+    }
+    return '—';
+}
+
+/** 网卡累计流量（Linux /proc/net/dev） */
+function net_dev(): array
+{
+    if (PHP_OS_FAMILY !== 'Linux') {
+        return [];
+    }
+    $raw = @file_get_contents('/proc/net/dev');
+    if ($raw === false) {
+        return [];
+    }
+    $list = [];
+    foreach (explode("\n", $raw) as $line) {
+        if (!str_contains($line, ':')) continue;
+        [$name, $rest] = explode(':', $line, 2);
+        $name = trim($name);
+        if ($name === 'lo' || $name === '') continue;
+        $c = preg_split('/\s+/', trim($rest));
+        // 字段：0 receive bytes, 8 transmit bytes
+        if (count($c) >= 9) {
+            $list[] = ['name' => $name, 'rx' => (int)$c[0], 'tx' => (int)$c[8]];
+        }
+    }
+    return $list;
+}
+
+/** 磁盘使用情况（跨平台） */
+function disk_info(string $path = '.'): array
+{
+    $total = @disk_total_space($path);
+    $free  = @disk_free_space($path);
+    if ($total === false || $total <= 0) {
+        return [];
+    }
+    $used = $total - (float)$free;
+    return [
+        'total' => $total, 'free' => $free, 'used' => $used,
+        'percent' => round($used / $total * 100, 1),
+    ];
+}
+
+/** 组装完整系统信息 */
+function sys_info(): array
+{
+    $u = usage_metrics();
+    return [
+        'mem'    => linux_mem(),
+        'disk'   => disk_info(),
+        'load'   => load_avg(),
+        'uptime' => uptime_info(),
+        'cpu'    => $u['cpu'],
+        'io'     => $u['io'],
+        'net'    => net_dev(),
+    ];
+}
+
+/* ================================================================= */
+/* 登录页（未认证时唯一可见的内容）                                    */
+/* ================================================================= */
+function render_login(string $err): void
+{
+    $self  = (string)($_SERVER['SCRIPT_NAME'] ?? '/tz.php');
+    $title = e(PROBE_TITLE);
+    $ver   = e(PROBE_VERSION);
+    $errH  = $err !== '' ? '<div class="err">' . e($err) . '</div>' : '';
+    echo <<<HTML
+<!DOCTYPE html>
+<html lang="zh">
 <head>
-<title><?php echo $title.$version; ?></title>
-<meta http-equiv="X-UA-Compatible" content="IE=EmulateIE7" />
-<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-<!-- Powered by: Yahei.Net -->
-<style type="text/css">
-<!--
-* {font-family: "Microsoft Yahei",Tahoma, Arial; }
-body{text-align: center; margin: 0 auto; padding: 0; background-color:#fafafa;font-size:12px;font-family:Tahoma, Arial}
-h1 {font-size: 26px; padding: 0; margin: 0; color: #333333; font-family: "Lucida Sans Unicode","Lucida Grande",sans-serif;}
-h1 small {font-size: 11px; font-family: Tahoma; font-weight: bold; }
-a{color: #666; text-decoration:none;}
-a.black{color: #000000; text-decoration:none;}
-table{width:100%;clear:both;padding: 0; margin: 0 0 10px;border-collapse:collapse; border-spacing: 0;
-box-shadow: 1px 1px 1px #CCC;
--moz-box-shadow: 1px 1px 1px #CCC;
--webkit-box-shadow: 1px 1px 1px #CCC;
--ms-filter: "progid:DXImageTransform.Microsoft.Shadow(Strength=2, Direction=135, Color='#CCCCCC')";}
-th{padding: 3px 6px; font-weight:bold;background:#dedede;color:#626262;border:1px solid #cccccc; text-align:left;}
-tr{padding: 0; background:#FFFFFF;}
-td{padding: 3px 6px; border:1px solid #CCCCCC;}
-.w_logo{height:25px;text-align:center;color:#333;FONT-SIZE: 15px; width:13%; }
-.w_top{height:25px;text-align:center; width:8.7%;}
-.w_top:hover{background:#dadada;}
-.w_foot{height:25px;text-align:center; background:#dedede;}
-input{padding: 2px; background: #FFFFFF; border-top:1px solid #666666; border-left:1px solid #666666; border-right:1px solid #CCCCCC; border-bottom:1px solid #CCCCCC; font-size:12px}
-input.btn{font-weight: bold; height: 20px; line-height: 20px; padding: 0 6px; color:#666666; background: #f2f2f2; border:1px solid #999;font-size:12px}
-.bar {border:1px solid #999999; background:#FFFFFF; height:5px; font-size:2px; width:89%; margin:2px 0 5px 0;padding:1px; overflow: hidden;}
-.bar_1 {border:1px dotted #999999; background:#FFFFFF; height:5px; font-size:2px; width:89%; margin:2px 0 5px 0;padding:1px; overflow: hidden;}
-.barli_red{background:#ff6600; height:5px; margin:0px; padding:0;}
-.barli_blue{background:#0099FF; height:5px; margin:0px; padding:0;}
-.barli_green{background:#36b52a; height:5px; margin:0px; padding:0;}
-.barli_black{background:#333; height:5px; margin:0px; padding:0;}
-.barli_1{background:#999999; height:5px; margin:0px; padding:0;}
-.barli{background:#36b52a; height:5px; margin:0px; padding:0;}
-#page {width: 960px; padding: 0 auto; margin: 0 auto; text-align: left;}
-#header{position:relative; padding:5px;}
-.w_small{font-family: Courier New;}
-.w_number{color: #f800fe;}
-.sudu {padding: 0; background:#5dafd1; }
-.suduk { margin:0px; padding:0;}
-.resYes{}
-.resNo{color: #FF0000;}
-.word{word-break:break-all;}
--->
-</style>
-<script language="JavaScript" type="text/javascript" src="http://lib.sinaapp.com/js/jquery/1.7/jquery.min.js"></script>
-<script type="text/javascript"> 
-<!--
-$(document).ready(function(){getJSONData();});
-var OutSpeed2=<?php echo floor($NetOutSpeed[2]) ?>;
-var OutSpeed3=<?php echo floor($NetOutSpeed[3]) ?>;
-var OutSpeed4=<?php echo floor($NetOutSpeed[4]) ?>;
-var OutSpeed5=<?php echo floor($NetOutSpeed[5]) ?>;
-var InputSpeed2=<?php echo floor($NetInputSpeed[2]) ?>;
-var InputSpeed3=<?php echo floor($NetInputSpeed[3]) ?>;
-var InputSpeed4=<?php echo floor($NetInputSpeed[4]) ?>;
-var InputSpeed5=<?php echo floor($NetInputSpeed[5]) ?>;
-function getJSONData()
-{
-	setTimeout("getJSONData()", 1000);
-	$.getJSON('?act=rt&callback=?', displayData);
-}
-function ForDight(Dight,How)
-{ 
-  if (Dight<0){
-  	var Last=0+"B/s";
-  }else if (Dight<1024){
-  	var Last=Math.round(Dight*Math.pow(10,How))/Math.pow(10,How)+"B/s";
-  }else if (Dight<1048576){
-  	Dight=Dight/1024;
-  	var Last=Math.round(Dight*Math.pow(10,How))/Math.pow(10,How)+"K/s";
-  }else{
-  	Dight=Dight/1048576;
-  	var Last=Math.round(Dight*Math.pow(10,How))/Math.pow(10,How)+"M/s";
-  }
-	return Last; 
-}
-function displayData(dataJSON)
-{
-	$("#useSpace").html(dataJSON.useSpace);
-	$("#freeSpace").html(dataJSON.freeSpace);
-	$("#hdPercent").html(dataJSON.hdPercent);
-	$("#barhdPercent").width(dataJSON.barhdPercent);
-	$("#TotalMemory").html(dataJSON.TotalMemory);
-	$("#UsedMemory").html(dataJSON.UsedMemory);
-	$("#FreeMemory").html(dataJSON.FreeMemory);
-	$("#CachedMemory").html(dataJSON.CachedMemory);
-	$("#Buffers").html(dataJSON.Buffers);
-	$("#TotalSwap").html(dataJSON.TotalSwap);
-	$("#swapUsed").html(dataJSON.swapUsed);
-	$("#swapFree").html(dataJSON.swapFree);
-	$("#swapPercent").html(dataJSON.swapPercent);
-	$("#loadAvg").html(dataJSON.loadAvg);
-	$("#uptime").html(dataJSON.uptime);
-	$("#freetime").html(dataJSON.freetime);
-	$("#stime").html(dataJSON.stime);
-	$("#bjtime").html(dataJSON.bjtime);
-	$("#memRealUsed").html(dataJSON.memRealUsed);
-	$("#memRealFree").html(dataJSON.memRealFree);
-	$("#memRealPercent").html(dataJSON.memRealPercent);
-	$("#memPercent").html(dataJSON.memPercent);
-	$("#barmemPercent").width(dataJSON.memPercent);
-	$("#barmemRealPercent").width(dataJSON.barmemRealPercent);
-	$("#memCachedPercent").html(dataJSON.memCachedPercent);
-	$("#barmemCachedPercent").width(dataJSON.barmemCachedPercent);
-	$("#barswapPercent").width(dataJSON.barswapPercent);
-	$("#NetOut2").html(dataJSON.NetOut2);
-	$("#NetOut3").html(dataJSON.NetOut3);
-	$("#NetOut4").html(dataJSON.NetOut4);
-	$("#NetOut5").html(dataJSON.NetOut5);
-	$("#NetOut6").html(dataJSON.NetOut6);
-	$("#NetOut7").html(dataJSON.NetOut7);
-	$("#NetOut8").html(dataJSON.NetOut8);
-	$("#NetOut9").html(dataJSON.NetOut9);
-	$("#NetOut10").html(dataJSON.NetOut10);
-	$("#NetInput2").html(dataJSON.NetInput2);
-	$("#NetInput3").html(dataJSON.NetInput3);
-	$("#NetInput4").html(dataJSON.NetInput4);
-	$("#NetInput5").html(dataJSON.NetInput5);
-	$("#NetInput6").html(dataJSON.NetInput6);
-	$("#NetInput7").html(dataJSON.NetInput7);
-	$("#NetInput8").html(dataJSON.NetInput8);
-	$("#NetInput9").html(dataJSON.NetInput9);
-	$("#NetInput10").html(dataJSON.NetInput10);	
-	$("#NetOutSpeed2").html(ForDight((dataJSON.NetOutSpeed2-OutSpeed2),3));	OutSpeed2=dataJSON.NetOutSpeed2;
-	$("#NetOutSpeed3").html(ForDight((dataJSON.NetOutSpeed3-OutSpeed3),3));	OutSpeed3=dataJSON.NetOutSpeed3;
-	$("#NetOutSpeed4").html(ForDight((dataJSON.NetOutSpeed4-OutSpeed4),3));	OutSpeed4=dataJSON.NetOutSpeed4;
-	$("#NetOutSpeed5").html(ForDight((dataJSON.NetOutSpeed5-OutSpeed5),3));	OutSpeed5=dataJSON.NetOutSpeed5;
-	$("#NetInputSpeed2").html(ForDight((dataJSON.NetInputSpeed2-InputSpeed2),3));	InputSpeed2=dataJSON.NetInputSpeed2;
-	$("#NetInputSpeed3").html(ForDight((dataJSON.NetInputSpeed3-InputSpeed3),3));	InputSpeed3=dataJSON.NetInputSpeed3;
-	$("#NetInputSpeed4").html(ForDight((dataJSON.NetInputSpeed4-InputSpeed4),3));	InputSpeed4=dataJSON.NetInputSpeed4;
-	$("#NetInputSpeed5").html(ForDight((dataJSON.NetInputSpeed5-InputSpeed5),3));	InputSpeed5=dataJSON.NetInputSpeed5;
-}
--->
-</script>
-</head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>{$title} · 登录</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f7fb;--card:#fff;--line:#e5e9f0;--fg:#1f2933;--muted:#6b7683;--brand:#2563eb;--err:#dc2626}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1419;--card:#171e26;--line:#253040;--fg:#e6edf3;--muted:#8b98a5;--brand:#3b82f6;--err:#f87171}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;padding:20px}
+.box{width:100%;max-width:360px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px;box-shadow:0 8px 30px rgba(0,0,0,.08)}
+h1{margin:0 0 4px;font-size:19px}
+.sub{color:var(--muted);font-size:13px;margin-bottom:20px}
+label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+input[type=password]{width:100%;padding:11px 13px;font-size:15px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);outline:none}
+input[type=password]:focus{border-color:var(--brand)}
+button{width:100%;margin-top:14px;padding:11px;font-size:15px;font-weight:600;color:#fff;background:var(--brand);border:0;border-radius:10px;cursor:pointer}
+button:active{transform:translateY(1px)}
+.err{background:color-mix(in srgb,var(--err) 12%,transparent);color:var(--err);border:1px solid color-mix(in srgb,var(--err) 30%,transparent);padding:9px 12px;border-radius:10px;font-size:13px;margin-bottom:16px}
+.tip{margin-top:16px;font-size:12px;color:var(--muted);line-height:1.5}
+code{background:var(--bg);padding:1px 5px;border-radius:5px;font-size:12px}
+</style>
+</head>
 <body>
-<a name="w_top"></a>
-<div id="page">
-	
-	<table>
-		<tr>
-			<th class="w_logo">雅黑PHP探针</th>
-			<th class="w_top"><a href="#w_php">PHP参数</a></th>
-			<th class="w_top"><a href="#w_module">组件支持</a></th>
-			<th class="w_top"><a href="#w_module_other">第三方组件</a></th>
-			<th class="w_top"><a href="#w_db">数据库支持</a></th>
-			<th class="w_top"><a href="#w_performance">性能检测</a></th>
-			<th class="w_top"><a href="#w_networkspeed">网速检测</a></th>
-			<th class="w_top"><a href="#w_MySQL">MySQL检测</a></th>
-			<th class="w_top"><a href="#w_function">函数检测</a></th>
-			<th class="w_top"><a href="#w_mail">邮件检测</a></th>
-			<th class="w_top"><a href="http://www.yahei.net/tz/tz.zip">探针下载</a></th>
-		</tr>
-	</table>
-
-<!--服务器相关参数-->
-<table>
-  <tr><th colspan="4">服务器参数</th></tr>
-  <tr>
-    <td>服务器域名/IP地址</td>
-    <td colspan="3"><?php echo @get_current_user();?> - <?php echo $_SERVER['SERVER_NAME'];?>(<?php if('/'==DIRECTORY_SEPARATOR){echo $_SERVER['SERVER_ADDR'];}else{echo @gethostbyname($_SERVER['SERVER_NAME']);} ?>)&nbsp;&nbsp;你的IP地址是：<?php echo @$_SERVER['REMOTE_ADDR'];?></td>
-  </tr>
-  <tr>
-    <td>服务器标识</td>
-    <td colspan="3"><?php if($sysInfo['win_n'] != ''){echo $sysInfo['win_n'];}else{echo @php_uname();};?></td>
-  </tr>
-  <tr>
-    <td width="13%">服务器操作系统</td>
-    <td width="37%"><?php $os = explode(" ", php_uname()); echo $os[0];?> &nbsp;内核版本：<?php if('/'==DIRECTORY_SEPARATOR){echo $os[2];}else{echo $os[1];} ?></td>
-    <td width="13%">服务器解译引擎</td>
-    <td width="37%"><?php echo $_SERVER['SERVER_SOFTWARE'];?></td>
-  </tr>
-  <tr>
-    <td>服务器语言</td>
-    <td><?php echo getenv("HTTP_ACCEPT_LANGUAGE");?></td>
-    <td>服务器端口</td>
-    <td><?php echo $_SERVER['SERVER_PORT'];?></td>
-  </tr>
-  <tr>
-	  <td>服务器主机名</td>
-	  <td><?php if('/'==DIRECTORY_SEPARATOR ){echo $os[1];}else{echo $os[2];} ?></td>
-	  <td>绝对路径</td>
-	  <td><?php echo $_SERVER['DOCUMENT_ROOT']?str_replace('\\','/',$_SERVER['DOCUMENT_ROOT']):str_replace('\\','/',dirname(__FILE__));?></td>
-	</tr>
-  <tr>
-	  <td>管理员邮箱</td>
-	  <td><?php echo $_SERVER['SERVER_ADMIN'];?></td>
-		<td>探针路径</td>
-		<td><?php echo str_replace('\\','/',__FILE__)?str_replace('\\','/',__FILE__):$_SERVER['SCRIPT_FILENAME'];?></td>
-	</tr>	
-</table>
-
-<?if("show"==$sysReShow){?>
-<table>
-  <tr><th colspan="6">服务器实时数据</th></tr>
-  <tr>
-    <td width="13%" >服务器当前时间</td>
-    <td width="37%" ><span id="stime"><?php echo $stime;?></span></td>
-    <td width="13%" >服务器已运行时间</td>
-    <td width="37%" colspan="3"><span id="uptime"><?php echo $uptime;?></span></td>
-  </tr>
-  <tr>
-    <td width="13%">CPU型号 [<?php echo $sysInfo['cpu']['num'];?>核]</td>
-    <td width="87%" colspan="5"><?php echo $sysInfo['cpu']['model'];?></td>
-  </tr>
-  <tr>
-    <td>CPU使用状况</td>
-    <td colspan="5"><?php if('/'==DIRECTORY_SEPARATOR){echo $cpu_show." | <a href='".$phpSelf."?act=cpu_percentage' target='_blank' class='static'>查看图表</a>";}else{echo "暂时只支持Linux系统";}?>
-	</td>
-  </tr>
-  <tr>
-    <td>硬盘使用状况</td>
-    <td colspan="5">
-		总空间 <?php echo $dt;?>&nbsp;G，
-		已用 <font color='#333333'><span id="useSpace"><?php echo $du;?></span></font>&nbsp;G，
-		空闲 <font color='#333333'><span id="freeSpace"><?php echo $df;?></span></font>&nbsp;G，
-		使用率 <span id="hdPercent"><?php echo $hdPercent;?></span>%
-		<div class="bar"><div id="barhdPercent" class="barli_black" style="width:<?php echo $hdPercent;?>%" >&nbsp;</div> </div>
-	</td>
-  </tr>
-  <tr>
-		<td>内存使用状况</td>
-		<td colspan="5">
-<?php
-$tmp = array(
-    'memTotal', 'memUsed', 'memFree', 'memPercent',
-    'memCached', 'memRealPercent',
-    'swapTotal', 'swapUsed', 'swapFree', 'swapPercent'
-);
-foreach ($tmp AS $v) {
-    $sysInfo[$v] = $sysInfo[$v] ? $sysInfo[$v] : 0;
-}
-?>
-          物理内存：共
-          <font color='#CC0000'><?php echo $memTotal;?> </font>
-           , 已用
-          <font color='#CC0000'><span id="UsedMemory"><?php echo $mu;?></span></font>
-          , 空闲
-          <font color='#CC0000'><span id="FreeMemory"><?php echo $mf;?></span></font>
-          , 使用率
-		  <span id="memPercent"><?php echo $memPercent;?></span>
-          <div class="bar"><div id="barmemPercent" class="barli_green" style="width:<?php echo $memPercent?>%" >&nbsp;</div> </div>
-<?php
-//判断如果cache为0，不显示
-if($sysInfo['memCached']>0)
-{
-?>		
-		  Cache化内存为 <span id="CachedMemory"><?php echo $mc;?></span>
-		  , 使用率 
-          <span id="memCachedPercent"><?php echo $memCachedPercent;?></span>
-		  %	| Buffers缓冲为  <span id="Buffers"><?php echo $mb;?></span>
-          <div class="bar"><div id="barmemCachedPercent" class="barli_blue" style="width:<?php echo $memCachedPercent?>%" >&nbsp;</div></div>
-
-          真实内存使用
-          <span id="memRealUsed"><?php echo $memRealUsed;?></span>
-		  , 真实内存空闲
-          <span id="memRealFree"><?php echo $memRealFree;?></span>
-		  , 使用率
-          <span id="memRealPercent"><?php echo $memRealPercent;?></span>
-          %
-          <div class="bar_1"><div id="barmemRealPercent" class="barli_1" style="width:<?php echo $memRealPercent?>%" >&nbsp;</div></div> 
-<?php
-}
-//判断如果SWAP区为0，不显示
-if($sysInfo['swapTotal']>0)
-{
-?>	
-          SWAP区：共
-          <?php echo $st;?>
-          , 已使用
-          <span id="swapUsed"><?php echo $su;?></span>
-          , 空闲
-          <span id="swapFree"><?php echo $sf;?></span>
-          , 使用率
-          <span id="swapPercent"><?php echo $swapPercent;?></span>
-          %
-          <div class="bar"><div id="barswapPercent" class="barli_red" style="width:<?php echo $swapPercent?>%" >&nbsp;</div> </div>
-
-<?php
-}	
-?>		  
-	  </td>
-	</tr>
-	  <tr>
-		<td>系统平均负载</td>
-		<td colspan="5" class="w_number"><span id="loadAvg"><?php echo $load;?></span></td>
-	</tr>
-</table>
-<?}?>
-
-<?php if (false !== ($strs = @file("/proc/net/dev"))) : ?>
-<table>
-    <tr><th colspan="5">网络使用状况</th></tr>
-<?php for ($i = 2; $i < count($strs); $i++ ) : ?>
-<?php preg_match_all( "/([^\s]+):[\s]{0,}(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/", $strs[$i], $info );?>
-     <tr>
-        <td width="13%"><?php echo $info[1][0]?> : </td>
-        <td width="29%">入网: <font color='#CC0000'><span id="NetInput<?php echo $i?>"><?php echo $NetInput[$i]?></span></font></td>
-		<td width="14%">实时: <font color='#CC0000'><span id="NetInputSpeed<?php echo $i?>">0B/s</span></font></td>
-        <td width="29%">出网: <font color='#CC0000'><span id="NetOut<?php echo $i?>"><?php echo $NetOut[$i]?></span></font></td>
-		<td width="14%">实时: <font color='#CC0000'><span id="NetOutSpeed<?php echo $i?>">0B/s</span></font></td>
-    </tr>
-<?php endfor; ?>
-</table>
-<?php endif; ?>
-
-<table width="100%" cellpadding="3" cellspacing="0" align="center">
-  <tr>
-    <th colspan="4">PHP已编译模块检测</th>
-  </tr>
-  <tr>
-    <td colspan="4"><span class="w_small">
-<?php
-$able=get_loaded_extensions();
-foreach ($able as $key=>$value) {
-	if ($key!=0 && $key%13==0) {
-		echo '<br />';
-	}
-	echo "$value&nbsp;&nbsp;";
-}
-?></span>
-    </td>
-  </tr>
-</table>
-
-<a name="w_php"></a>
-<table>
-  <tr><th colspan="4">PHP相关参数</th></tr>
-  <tr>
-    <td width="32%">PHP信息（phpinfo）：</td>
-    <td width="18%">
-		<?php
-		$phpSelf = $_SERVER[PHP_SELF] ? $_SERVER[PHP_SELF] : $_SERVER[SCRIPT_NAME];
-		$disFuns=get_cfg_var("disable_functions");
-		?>
-    <?php echo (false!==eregi("phpinfo",$disFuns))? '<font color="red">×</font>' :"<a href='$phpSelf?act=phpinfo' target='_blank'>PHPINFO</a>";?>
-    </td>
-    <td width="32%">PHP版本（php_version）：</td>
-    <td width="18%"><?php echo PHP_VERSION;?></td>
-  </tr>
-  <tr>
-    <td>PHP运行方式：</td>
-    <td><?php echo strtoupper(php_sapi_name());?></td>
-    <td>脚本占用最大内存（memory_limit）：</td>
-    <td><?php echo show("memory_limit");?></td>
-  </tr>
-  <tr>
-    <td>PHP安全模式（safe_mode）：</td>
-    <td><?php echo show("safe_mode");?></td>
-    <td>POST方法提交最大限制（post_max_size）：</td>
-    <td><?php echo show("post_max_size");?></td>
-  </tr>
-  <tr>
-    <td>上传文件最大限制（upload_max_filesize）：</td>
-    <td><?php echo show("upload_max_filesize");?></td>
-    <td>浮点型数据显示的有效位数（precision）：</td>
-    <td><?php echo show("precision");?></td>
-  </tr>
-  <tr>
-    <td>脚本超时时间（max_execution_time）：</td>
-    <td><?php echo show("max_execution_time");?>秒</td>
-    <td>socket超时时间（default_socket_timeout）：</td>
-    <td><?php echo show("default_socket_timeout");?>秒</td>
-  </tr>
-  <tr>
-    <td>PHP页面根目录（doc_root）：</td>
-    <td><?php echo show("doc_root");?></td>
-    <td>用户根目录（user_dir）：</td>
-    <td><?php echo show("user_dir");?></td>
-  </tr>
-  <tr>
-    <td>dl()函数（enable_dl）：</td>
-    <td><?php echo show("enable_dl");?></td>
-    <td>指定包含文件目录（include_path）：</td>
-    <td><?php echo show("include_path");?></td>
-  </tr>
-  <tr>
-    <td>显示错误信息（display_errors）：</td>
-    <td><?php echo show("display_errors");?></td>
-    <td>自定义全局变量（register_globals）：</td>
-    <td><?php echo show("register_globals");?></td>
-  </tr>
-  <tr>
-    <td>数据反斜杠转义（magic_quotes_gpc）：</td>
-    <td><?php echo show("magic_quotes_gpc");?></td>
-    <td>"&lt;?...?&gt;"短标签（short_open_tag）：</td>
-    <td><?php echo show("short_open_tag");?></td>
-  </tr>
-  <tr>
-    <td>"&lt;% %&gt;"ASP风格标记（asp_tags）：</td>
-    <td><?php echo show("asp_tags");?></td>
-    <td>忽略重复错误信息（ignore_repeated_errors）：</td>
-    <td><?php echo show("ignore_repeated_errors");?></td>
-  </tr>
-  <tr>
-    <td>忽略重复的错误源（ignore_repeated_source）：</td>
-    <td><?php echo show("ignore_repeated_source");?></td>
-    <td>报告内存泄漏（report_memleaks）：</td>
-    <td><?php echo show("report_memleaks");?></td>
-  </tr>
-  <tr>
-    <td>自动字符串转义（magic_quotes_gpc）：</td>
-    <td><?php echo show("magic_quotes_gpc");?></td>
-    <td>外部字符串自动转义（magic_quotes_runtime）：</td>
-    <td><?php echo show("magic_quotes_runtime");?></td>
-  </tr>
-  <tr>
-    <td>打开远程文件（allow_url_fopen）：</td>
-    <td><?php echo show("allow_url_fopen");?></td>
-    <td>声明argv和argc变量（register_argc_argv）：</td>
-    <td><?php echo show("register_argc_argv");?></td>
-  </tr>
-  <tr>
-    <td>Cookie 支持：</td>
-    <td><?php echo isset($_COOKIE)?'<font color="green">√</font>' : '<font color="red">×</font>';?></td>
-    <td>拼写检查（ASpell Library）：</td>
-    <td><?php echo isfun("aspell_check_raw");?></td>
-  </tr>
-   <tr>
-    <td>高精度数学运算（BCMath）：</td>
-    <td><?php echo isfun("bcadd");?></td>
-    <td>PREL相容语法（PCRE）：</td>
-    <td><?php echo isfun("preg_match");?></td>
-   <tr>
-    <td>PDF文档支持：</td>
-    <td><?php echo isfun("pdf_close");?></td>
-    <td>SNMP网络管理协议：</td>
-    <td><?php echo isfun("snmpget");?></td>
-  </tr> 
-   <tr>
-    <td>VMailMgr邮件处理：</td>
-    <td><?php echo isfun("vm_adduser");?></td>
-    <td>Curl支持：</td>
-    <td><?php echo isfun("curl_init");?></td>
-  </tr> 
-   <tr>
-    <td>SMTP支持：</td>
-    <td><?php echo get_cfg_var("SMTP")?'<font color="green">√</font>' : '<font color="red">×</font>';?></td>
-    <td>SMTP地址：</td>
-    <td><?php echo get_cfg_var("SMTP")?get_cfg_var("SMTP"):'<font color="red">×</font>';?></td>
-  </tr> 
-	<tr>
-		<td>默认支持函数（enable_functions）：</td>
-		<td colspan="3"><a href='<?php echo $phpSelf;?>?act=Function' target='_blank' class='static'>请点这里查看详细！</a></td>		
-	</tr>
-	<tr>
-		<td>被禁用的函数（disable_functions）：</td>
-		<td colspan="3" class="word">
-<?php 
-$disFuns=get_cfg_var("disable_functions");
-if(empty($disFuns))
-{
-	echo '<font color=red>×</font>';
-}
-else
-{ 
-	//echo $disFuns;
-	$disFuns_array =  explode(',',$disFuns);
-	foreach ($disFuns_array as $key=>$value) 
-	{
-		if ($key!=0 && $key%5==0) {
-			echo '<br />';
-	}
-	echo "$value&nbsp;&nbsp;";
-}	
+<form class="box" method="post" action="{$self}">
+  <h1>{$title}</h1>
+  <div class="sub">{$ver} · 请输入访问密码</div>
+  {$errH}
+  <label for="pw">访问密码</label>
+  <input id="pw" type="password" name="probe_password" autocomplete="current-password" autofocus required>
+  <input type="hidden" name="act" value="login">
+  <button type="submit">登 录</button>
+  <div class="tip">默认密码写在文件顶部常量 <code>PROBE_PASSWORD</code>，请务必自行修改后再部署。本探针不建议直接暴露公网。</div>
+</form>
+</body>
+</html>
+HTML;
 }
 
-?>
-		</td>
-	</tr>
-</table>
-
-<a name="w_module"></a>
-<!--组件信息-->
-<table>
-  <tr><th colspan="4" >组件支持</th></tr>
-  <tr>
-    <td width="32%">FTP支持：</td>
-    <td width="18%"><?php echo isfun("ftp_login");?></td>
-    <td width="32%">XML解析支持：</td>
-    <td width="18%"><?php echo isfun("xml_set_object");?></td>
-  </tr>
-  <tr>
-    <td>Session支持：</td>
-    <td><?php echo isfun("session_start");?></td>
-    <td>Socket支持：</td>
-    <td><?php echo isfun("socket_accept");?></td>
-  </tr>
-  <tr>
-    <td>Calendar支持</td>
-    <td><?php echo isfun('cal_days_in_month');?>
-	</td>
-    <td>允许URL打开文件：</td>
-    <td><?php echo show("allow_url_fopen");?></td>
-  </tr>
-  <tr>
-    <td>GD库支持：</td>
-    <td>
-    <?php
-        if(function_exists(gd_info)) {
-            $gd_info = @gd_info();
-	        echo $gd_info["GD Version"];
-	    }else{echo '<font color="red">×</font>';}
-	?></td>
-    <td>压缩文件支持(Zlib)：</td>
-    <td><?php echo isfun("gzclose");?></td>
-  </tr>
-  <tr>
-    <td>IMAP电子邮件系统函数库：</td>
-    <td><?php echo isfun("imap_close");?></td>
-    <td>历法运算函数库：</td>
-    <td><?php echo isfun("JDToGregorian");?></td>
-  </tr>
-  <tr>
-    <td>正则表达式函数库：</td>
-    <td><?php echo isfun("preg_match");?></td>
-    <td>WDDX支持：</td>
-    <td><?php echo isfun("wddx_add_vars");?></td>
-  </tr>
-  <tr>
-    <td>Iconv编码转换：</td>
-    <td><?php echo isfun("iconv");?></td>
-    <td>mbstring：</td>
-    <td><?php echo isfun("mb_eregi");?></td>
-  </tr>
-  <tr>
-    <td>高精度数学运算：</td>
-    <td><?php echo isfun("bcadd");?></td>
-    <td>LDAP目录协议：</td>
-    <td><?php echo isfun("ldap_close");?></td>
-  </tr>
-  <tr>
-    <td>MCrypt加密处理：</td>
-    <td><?php echo isfun("mcrypt_cbc");?></td>
-    <td>哈稀计算：</td>
-    <td><?php echo isfun("mhash_count");?></td>
-  </tr>
-</table>
-
-<a name="w_module_other"></a>
-<!--第三方组件信息-->
-<table>
-  <tr><th colspan="4" >第三方组件</th></tr>
-  <tr>
-    <td width="32%">Zend版本</td>
-    <td width="18%"><?php $zend_version = zend_version();if(empty($zend_version)){echo '<font color=red>×</font>';}else{echo $zend_version;}?></td>
-    <td width="32%">
-<?php
-$PHP_VERSION = PHP_VERSION;
-$PHP_VERSION = substr($PHP_VERSION,2,1);
-if($PHP_VERSION > 2)
-{
-	echo "ZendGuardLoader[启用]";
+/* ================================================================= */
+/* 访问控制：POST 密码登录 + 敏感页临时密钥                           */
+/* ================================================================= */
+// 会话 Cookie 加固（须在输出前启动）
+$secureConn = !empty($_SERVER['HTTPS']) || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+if (session_status() !== PHP_SESSION_ACTIVE) {
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path'     => '/',
+        'httponly' => true,
+        'samesite' => 'Lax',
+        'secure'   => $secureConn,
+    ]);
+    session_start();
 }
-else
-{
-	echo "Zend Optimizer";
-}
-?>
-	</td>
-    <td width="18%"><?php if($PHP_VERSION > 2){echo (get_cfg_var("zend_loader.enable"))?'<font color=green>√</font>':'<font color=red>×</font>';} else{if(function_exists('zend_optimizer_version')){	echo zend_optimizer_version();}else{	echo (get_cfg_var("zend_optimizer.optimization_level")||get_cfg_var("zend_extension_manager.optimizer_ts")||get_cfg_var("zend.ze1_compatibility_mode")||get_cfg_var("zend_extension_ts"))?'<font color=green>√</font>':'<font color=red>×</font>';}}?></td>
-  </tr>
-  <tr>
-    <td>eAccelerator</td>
-    <td><?php if((phpversion('eAccelerator'))!=''){echo phpversion('eAccelerator');}else{ echo "<font color=red>×</font>";} ?></td>
-    <td>ioncube</td>
-    <td><?php if(extension_loaded('ionCube Loader')){   $ys = ioncube_loader_iversion();   $gm = ".".(int)substr($ys,3,2);   echo ionCube_Loader_version().$gm;}else{echo "<font color=red>×</font>";}?></td>
-  </tr>
-  <tr>
-    <td>XCache</td>
-    <td><?php if((phpversion('XCache'))!=''){echo phpversion('XCache');}else{ echo "<font color=red>×</font>";} ?></td>
-    <td>APC</td>
-    <td><?php if((phpversion('APC'))!=''){echo phpversion('APC');}else{ echo "<font color=red>×</font>";} ?></td>
-  </tr>
-</table>
 
-<a name="w_db"></a>
-<!--数据库支持-->
-<table>
-  <tr><th colspan="4">数据库支持</th></tr>
-  <tr>
-    <td width="32%">MySQL 数据库：</td>
-    <td width="18%"><?php echo isfun("mysql_close");?>
+/** 已登录且会话未超时？ */
+function probe_authed(): bool
+{
+    return !empty($_SESSION['probe_ok'])
+        && (time() - (int)($_SESSION['probe_login_at'] ?? 0)) <= PROBE_SESSION_TTL;
+}
+
+/** 为敏感页（phpinfo）签发一次性临时密钥，写入会话 */
+function issue_token(): string
+{
+    $tk = bin2hex(random_bytes(16));
+    $_SESSION['probe_token']    = $tk;
+    $_SESSION['probe_token_at'] = time();
+    return $tk;
+}
+
+/** 校验临时密钥（须与当前会话一致且未过期）——只能由已加载的探针页面签发 */
+function check_token(string $tk): bool
+{
+    $stored = (string)($_SESSION['probe_token'] ?? '');
+    $at     = (int)($_SESSION['probe_token_at'] ?? 0);
+    return $stored !== ''
+        && $tk !== ''
+        && hash_equals($stored, $tk)
+        && (time() - $at) <= PROBE_TOKEN_TTL;
+}
+
+// 退出登录
+if ($act === 'logout') {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $p = session_get_cookie_params();
+        setcookie(session_name(), '', time() - 42000, $p['path'], $p['domain'], $p['secure'], $p['httponly']);
+    }
+    session_destroy();
+    header('Location: ' . $self);
+    exit;
+}
+
+// 处理登录提交（含轻量防爆破）
+$loginErr = '';
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && $act === 'login') {
+    $wait = (int)($_SESSION['probe_lock_until'] ?? 0) - time();
+    if ($wait > 0) {
+        $loginErr = '尝试过于频繁，请 ' . $wait . ' 秒后再试';
+    } else {
+        $pw = (string)($_POST['probe_password'] ?? '');
+        if ($pw !== '' && hash_equals(PROBE_PASSWORD, $pw)) {
+            session_regenerate_id(true);
+            $_SESSION['probe_ok']       = true;
+            $_SESSION['probe_login_at'] = time();
+            unset($_SESSION['probe_fail'], $_SESSION['probe_lock_until']);
+            header('Location: ' . $self);
+            exit;
+        }
+        $_SESSION['probe_fail'] = (int)($_SESSION['probe_fail'] ?? 0) + 1;
+        if ($_SESSION['probe_fail'] >= 5) {
+            $_SESSION['probe_lock_until'] = time() + 30;
+            $_SESSION['probe_fail'] = 0;
+        }
+        $loginErr = '密码错误';
+    }
+}
+
+// 未登录：仅渲染登录页，绝不输出任何服务器信息、也不处理任何 act
+if (!probe_authed()) {
+    render_login($loginErr);
+    exit;
+}
+
+/* ================================================================= */
+/* 动作分发：先处理退出型动作（phpinfo / 实时 JSON）                 */
+/* ================================================================= */
+
+// phpinfo —— 必须携带有效临时密钥，确保只能从探针页面点击打开
+if ($act === 'phpinfo') {
+    if (!check_token((string)($_GET['tk'] ?? ''))) {
+        http_response_code(403);
+        header('Content-Type: text/plain; charset=UTF-8');
+        exit('无效的访问密钥：请返回探针首页，通过页内链接打开 phpinfo。');
+    }
+    phpinfo();
+    exit;
+}
+
+// 实时数据（原生 fetch 轮询，返回纯 JSON）
+if ($act === 'rt') {
+    header('Content-Type: application/json; charset=UTF-8');
+    $info = sys_info();
+    echo json_encode([
+        'ok'    => true,
+        'time'  => date('Y-m-d H:i:s'),
+        'mem'   => $info['mem'],
+        'disk'  => $info['disk'],
+        'load'  => $info['load'],
+        'uptime' => $info['uptime'],
+        'cpu'   => $info['cpu'],
+        'io'    => $info['io'],
+        'net'   => $info['net'],
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+/* ================================================================= */
+/* 页面渲染所需数据（非退出动作才走到这里）                           */
+/* ================================================================= */
+
+$timeStart = microtime(true);
+$sys    = sys_info();
+$mem    = $sys['mem'];
+$disk   = $sys['disk'];
+$net    = $sys['net'];
+$cpu    = $sys['cpu'];
+$io     = $sys['io'];
+$load   = $sys['load'];
+$uptime = $sys['uptime'];
+
+// 为敏感页签发本次页面的临时密钥（phpinfo 需带此密钥才能打开）
+$probeToken = issue_token();
+$phpinfoUrl = $self . '?act=phpinfo&tk=' . $probeToken;
+
+$phpVersion   = PHP_VERSION;
+$serverSoft   = (string)($_SERVER['SERVER_SOFTWARE'] ?? '—');
+$serverName   = (string)($_SERVER['SERVER_NAME'] ?? '—');
+$serverAddr   = (string)($_SERVER['SERVER_ADDR'] ?? gethostbyname($serverName) ?: '—');
+$remoteAddr   = (string)($_SERVER['REMOTE_ADDR'] ?? '—');
+$serverPort   = (string)($_SERVER['SERVER_PORT'] ?? '—');
+$serverAdmin  = (string)($_SERVER['SERVER_ADMIN'] ?? '—');
+$sapi         = strtoupper(php_sapi_name());
+$cpuCores     = cpu_count();
+$cpuModel     = cpu_model();
+$osFamily     = PHP_OS_FAMILY;
+
+// PHP 已编译扩展列表
+$extensions = get_loaded_extensions();
+sort($extensions, SORT_NATURAL | SORT_FLAG_CASE);
+
+$disabled = (string)(ini_get('disable_functions') ?: '');
+$pdoDrivers = class_exists('PDO') ? (array)PDO::getAvailableDrivers() : [];
+
+/* ================================================================= */
+/* HTML 输出                                                          */
+/* ================================================================= */
+?><!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex,nofollow">
+<title><?= e(PROBE_TITLE) . ' ' . e(PROBE_VERSION) ?></title>
+<style>
+:root{
+  --bg:#f4f6f9; --card:#fff; --text:#1f2933; --muted:#6b7683;
+  --line:#e4e9ef; --brand:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; --accent:#0ea5e9;
+  --radius:14px; --shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.09);
+  --navbg:rgba(244,246,249,.86);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#0f141b; --card:#171e28; --text:#e6ebf1; --muted:#8a97a8; --line:#26303c;
+    --brand:#60a5fa; --ok:#34d399; --warn:#fbbf24; --bad:#f87171; --accent:#38bdf8;
+    --shadow:0 1px 3px rgba(0,0,0,.5); --navbg:rgba(15,20,27,.82);
+  }
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;background:var(--bg);color:var(--text);
+  font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+.wrap{max-width:1120px;margin:0 auto;padding:16px}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* 顶部 */
+.hero{background:linear-gradient(135deg,var(--brand),var(--accent));color:#fff;border-radius:var(--radius);padding:20px;box-shadow:var(--shadow)}
+.hero h1{margin:0;font-size:20px;font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hero .ver{font-size:12px;font-weight:600;opacity:.85;background:rgba(255,255,255,.18);padding:2px 10px;border-radius:999px}
+.hero .sub{margin-top:8px;font-size:13px;opacity:.95;display:flex;flex-wrap:wrap;gap:6px 18px}
+.hero .sub b{font-weight:600}
+
+/* 导航 */
+.nav{position:sticky;top:0;z-index:10;margin:14px -16px 0;padding:10px 16px;background:var(--navbg);backdrop-filter:saturate(180%) blur(8px);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px}
+.nav a{font-size:13px;color:var(--text);background:var(--card);border:1px solid var(--line);padding:6px 12px;border-radius:999px}
+.nav a:hover{border-color:var(--brand);color:var(--brand);text-decoration:none}
+
+/* 统计卡 */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:14px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px;box-shadow:var(--shadow)}
+.stat .k{color:var(--muted);font-size:12px}
+.stat .v{font-size:22px;font-weight:700;margin-top:4px;line-height:1.2}
+.stat .v.sm{font-size:18px;white-space:nowrap}
+.stat .m{font-size:12px;color:var(--muted);margin-top:2px}
+
+/* 卡片 */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px;margin-top:16px}
+.card>h2{margin:0 0 12px;font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
+.card>h2::before{content:"";width:4px;height:16px;border-radius:2px;background:var(--brand)}
+.sec{scroll-margin-top:70px}
+
+/* 键值网格 */
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0 28px;margin:0}
+.kv{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding:8px 0;border-bottom:1px dashed var(--line)}
+.kv:last-child{border-bottom:0}
+.kv .dt{color:var(--muted);flex:0 0 auto}
+.kv .dd{margin:0;text-align:right;word-break:break-all;font-variant-numeric:tabular-nums}
+.kv.wide{grid-column:1/-1}
+
+/* 徽章 */
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.7}
+.badge.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.badge.no{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad)}
+
+/* 进度条 */
+.bar{height:8px;background:var(--line);border-radius:999px;overflow:hidden;margin-top:6px}
+.bar>i{display:block;height:100%;width:0;border-radius:999px;transition:width .4s ease}
+.bar>i.g{background:var(--ok)} .bar>i.y{background:var(--warn)} .bar>i.r{background:var(--bad)} .bar>i.b{background:var(--accent)}
+.usage{font-size:13px}
+.usage .big{font-weight:700}
+
+/* 表格 */
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:10px;border:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:520px}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{background:color-mix(in srgb,var(--brand) 7%,var(--card));color:var(--muted);font-weight:600;position:sticky;top:0}
+tbody tr:last-child td{border-bottom:0}
+
+/* 扩展 chips */
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chip{font-size:12px;background:color-mix(in srgb,var(--brand) 9%,var(--card));border:1px solid var(--line);color:var(--text);padding:3px 9px;border-radius:8px}
+
+/* 页脚 */
+.foot{margin:18px 0 6px;text-align:center;color:var(--muted);font-size:12px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;animation:pulse 1.6s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+.off .dot{background:var(--bad);animation:none}
+
+@media (max-width:560px){
+  .hero h1{font-size:18px}
+  .stat .v{font-size:19px}
+  .grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- 顶部 -->
+  <div class="hero">
+    <h1><?= e(PROBE_TITLE) ?> <span class="ver"><?= e(PROBE_VERSION) ?></span></h1>
+    <div class="sub">
+      <span><b>PHP</b> <?= e($phpVersion) ?> · <?= e($sapi) ?></span>
+      <span><b>系统</b> <?= e($osFamily) ?></span>
+      <span><b>引擎</b> <?= e($serverSoft) ?></span>
+      <span id="rt-time"><b>时间</b> <?= e(date('Y-m-d H:i:s')) ?></span>
+    </div>
+  </div>
+
+  <!-- 导航 -->
+  <nav class="nav">
+    <a href="#sec-server">服务器</a>
+    <a href="#sec-realtime">实时状态</a>
+    <a href="#sec-php">PHP 参数</a>
+    <a href="#sec-ext">已加载扩展</a>
+    <a href="#sec-comp">组件支持</a>
+    <a href="#sec-db">数据库</a>
+    <a href="<?= e($phpinfoUrl) ?>" target="_blank" rel="noopener">phpinfo ↗</a>
+    <a href="<?= e($self) ?>?act=logout">退出登录</a>
+  </nav>
+
+  <!-- 概览统计 -->
+  <div class="stats">
+    <div class="stat">
+      <div class="k">CPU</div>
+      <div class="v"><span id="stat-cpu">—</span></div>
+      <div class="m"><?= $cpuCores ?> 核 · <?= e(short($cpuModel, 18)) ?></div>
+    </div>
+    <div class="stat">
+      <div class="k">内存</div>
+      <div class="v"><span id="stat-mem">—</span></div>
+      <div class="m">共 <?= e(fmt_bytes($mem['total'] ?? null)) ?></div>
+    </div>
+    <div class="stat">
+      <div class="k">硬盘</div>
+      <div class="v"><span id="stat-disk">—</span></div>
+      <div class="m">可用 <?= e(fmt_bytes($disk['free'] ?? null)) ?></div>
+    </div>
+    <div class="stat">
+      <div class="k">负载</div>
+      <div class="v sm"><span id="stat-load"><?= $load ? e(implode(' ', $load)) : '—' ?></span></div>
+      <div class="m">1 / 5 / 15 分钟</div>
+    </div>
+    <div class="stat">
+      <div class="k">运行时长</div>
+      <div class="v"><span id="stat-uptime"><?= e($uptime) ?></span></div>
+      <div class="m">系统已运行</div>
+    </div>
+  </div>
+
+  <!-- 服务器参数 -->
+  <section class="card sec" id="sec-server">
+    <h2>服务器参数</h2>
+    <dl class="grid">
+      <div class="kv"><dt class="dt">服务器域名 / IP</dt><dd class="dd"><?= e($serverName) ?> (<?= e($serverAddr) ?>)</dd></div>
+      <div class="kv"><dt class="dt">你的访问 IP</dt><dd class="dd"><?= e($remoteAddr) ?></dd></div>
+      <div class="kv"><dt class="dt">操作系统</dt><dd class="dd"><?= e($osFamily) ?></dd></div>
+      <div class="kv"><dt class="dt">解译引擎</dt><dd class="dd"><?= e($serverSoft) ?></dd></div>
+      <div class="kv"><dt class="dt">服务器端口</dt><dd class="dd"><?= e($serverPort) ?></dd></div>
+      <div class="kv"><dt class="dt">管理员邮箱</dt><dd class="dd"><?= e($serverAdmin ?: '—') ?></dd></div>
+    </dl>
+  </section>
+
+  <!-- 实时状态 -->
+  <section class="card sec" id="sec-realtime">
+    <h2>服务器实时状态 <span class="dot" id="live-dot" title="实时刷新中"></span></h2>
+
+    <!-- CPU -->
+    <div style="margin-bottom:14px">
+      <div class="usage"><span class="big">CPU 使用率</span> — <span id="cpu-total">—</span>%</div>
+      <div class="bar"><i id="bar-cpu" class="g"></i></div>
+      <?php if ($cpu && $osFamily === 'Linux'): ?>
+      <dl class="grid" style="margin-top:10px">
+        <?php foreach ($cpu as $k => $v): if ($k === 'total') continue; ?>
+        <div class="kv"><dt class="dt">核心 <?= (int)$k ?></dt><dd class="dd"><?= e((string)$v) ?>%</dd></div>
+        <?php endforeach; ?>
+      </dl>
+      <?php endif; ?>
+    </div>
+
+    <!-- 内存 -->
+    <div style="margin-bottom:14px">
+      <div class="usage"><span class="big">物理内存</span>
+        已用 <span id="mem-used" class="big"><?= e(fmt_bytes($mem['used'] ?? null)) ?></span>
+        / 共 <?= e(fmt_bytes($mem['total'] ?? null)) ?>
+        （<span id="mem-pct"><?= e((string)($mem['percent'] ?? 0)) ?></span>%）</div>
+      <div class="bar"><i id="bar-mem" class="g" style="width:<?= e((string)($mem['percent'] ?? 0)) ?>%"></i></div>
+      <dl class="grid" style="margin-top:8px">
+        <div class="kv"><dt class="dt">空闲</dt><dd class="dd"><span id="mem-free"><?= e(fmt_bytes($mem['free'] ?? null)) ?></span></dd></div>
+        <div class="kv"><dt class="dt">Cache</dt><dd class="dd"><span id="mem-cache"><?= e(fmt_bytes($mem['cached'] ?? null)) ?></span></dd></div>
+        <div class="kv"><dt class="dt">Buffers</dt><dd class="dd"><span id="mem-buf"><?= e(fmt_bytes($mem['buffers'] ?? null)) ?></span></dd></div>
+        <div class="kv"><dt class="dt">真实使用率</dt><dd class="dd"><span id="mem-real"><?= e((string)($mem['realPercent'] ?? 0)) ?></span>%</dd></div>
+      </dl>
+    </div>
+
+    <!-- Swap -->
+    <?php if (($mem['swapTotal'] ?? 0) > 0): ?>
+    <div style="margin-bottom:14px">
+      <div class="usage"><span class="big">SWAP</span>
+        已用 <?= e(fmt_bytes($mem['swapUsed'] ?? null)) ?> / 共 <?= e(fmt_bytes($mem['swapTotal'] ?? null)) ?>
+        （<span id="swap-pct"><?= e((string)($mem['swapPercent'] ?? 0)) ?></span>%）</div>
+      <div class="bar"><i id="bar-swap" class="y" style="width:<?= e((string)($mem['swapPercent'] ?? 0)) ?>%"></i></div>
+    </div>
+    <?php endif; ?>
+
+    <!-- 磁盘 -->
+    <div style="margin-bottom:14px">
+      <div class="usage"><span class="big">磁盘</span>
+        已用 <span id="disk-used" class="big"><?= e(fmt_bytes($disk['used'] ?? null)) ?></span>
+        / 共 <?= e(fmt_bytes($disk['total'] ?? null)) ?>
+        （<span id="disk-pct"><?= e((string)($disk['percent'] ?? 0)) ?></span>%）</div>
+      <div class="bar"><i id="bar-disk" class="b" style="width:<?= e((string)($disk['percent'] ?? 0)) ?>%"></i></div>
+      <div class="m" style="font-size:12px;color:var(--muted);margin-top:4px">可用 <span id="disk-free"><?= e(fmt_bytes($disk['free'] ?? null)) ?></span></div>
+    </div>
+
+    <!-- 磁盘 I/O 吞吐（Linux） -->
+    <?php if ($osFamily === 'Linux'): ?>
+    <div style="margin-bottom:14px">
+      <div class="usage"><span class="big">磁盘 I/O</span></div>
+      <dl class="grid" style="margin-top:8px">
+        <div class="kv"><dt class="dt">读取速率</dt><dd class="dd"><span id="io-read" class="big"><?= e(fmt_bytes($io['read'] ?? 0)) ?>/s</span></dd></div>
+        <div class="kv"><dt class="dt">写入速率</dt><dd class="dd"><span id="io-write" class="big"><?= e(fmt_bytes($io['write'] ?? 0)) ?>/s</span></dd></div>
+      </dl>
+      <?php if (!empty($io['devices'])): ?>
+      <div class="table-wrap" style="margin-top:8px">
+        <table>
+          <thead><tr><th>设备</th><th>读取</th><th>写入</th></tr></thead>
+          <tbody id="io-rows">
+            <?php foreach ($io['devices'] as $dev => $v): ?>
+            <tr>
+              <td><?= e($dev) ?></td>
+              <td data-io-read="<?= e($dev) ?>"><?= e(fmt_bytes($v['read'])) ?>/s</td>
+              <td data-io-write="<?= e($dev) ?>"><?= e(fmt_bytes($v['write'])) ?>/s</td>
+            </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+      <?php endif; ?>
+    </div>
+    <?php endif; ?>
+
+    <!-- 负载 / 运行时长 -->
+    <dl class="grid">
+      <div class="kv"><dt class="dt">系统平均负载</dt><dd class="dd"><span id="loadavg"><?= $load ? e(implode(' / ', $load)) : '—' ?></span></dd></div>
+      <div class="kv"><dt class="dt">已运行时间</dt><dd class="dd"><span id="uptime"><?= e($uptime) ?></span></dd></div>
+    </dl>
+
+    <!-- 网卡流量 -->
+    <?php if ($net): ?>
+    <div style="margin-top:16px">
+      <div class="usage"><span class="big">网络流量</span></div>
+      <div class="table-wrap" style="margin-top:8px">
+        <table>
+          <thead><tr><th>网卡</th><th>累计下行</th><th>实时下行</th><th>累计上行</th><th>实时上行</th></tr></thead>
+          <tbody id="net-rows">
+            <?php foreach ($net as $i => $n): ?>
+            <tr>
+              <td><?= e($n['name']) ?></td>
+              <td data-net-total-rx="<?= $i ?>"><?= e(fmt_bytes($n['rx'])) ?></td>
+              <td data-net-rx="<?= $i ?>">—</td>
+              <td data-net-total-tx="<?= $i ?>"><?= e(fmt_bytes($n['tx'])) ?></td>
+              <td data-net-tx="<?= $i ?>">—</td>
+            </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <?php endif; ?>
+  </section>
+
+  <!-- PHP 参数 -->
+  <section class="card sec" id="sec-php">
+    <h2>PHP 相关参数</h2>
+    <dl class="grid">
+      <div class="kv"><dt class="dt">PHP 版本</dt><dd class="dd"><?= e($phpVersion) ?></dd></div>
+      <div class="kv"><dt class="dt">运行方式</dt><dd class="dd"><?= e($sapi) ?></dd></div>
+      <div class="kv"><dt class="dt">phpinfo</dt><dd class="dd"><a href="<?= e($phpinfoUrl) ?>" target="_blank" rel="noopener">查看 ↗</a></dd></div>
+      <div class="kv"><dt class="dt">内存上限 memory_limit</dt><dd class="dd"><?= e(cfg('memory_limit')) ?></dd></div>
+      <div class="kv"><dt class="dt">POST 最大 post_max_size</dt><dd class="dd"><?= e(cfg('post_max_size')) ?></dd></div>
+      <div class="kv"><dt class="dt">上传上限 upload_max_filesize</dt><dd class="dd"><?= e(cfg('upload_max_filesize')) ?></dd></div>
+      <div class="kv"><dt class="dt">脚本超时 max_execution_time</dt><dd class="dd"><?= e(cfg('max_execution_time')) ?> 秒</dd></div>
+      <div class="kv"><dt class="dt">输入超时 max_input_time</dt><dd class="dd"><?= e(cfg('max_input_time')) ?> 秒</dd></div>
+      <div class="kv"><dt class="dt">socket 超时</dt><dd class="dd"><?= e(cfg('default_socket_timeout')) ?> 秒</dd></div>
+      <div class="kv"><dt class="dt">时区 date.timezone</dt><dd class="dd"><?= e(cfg('date.timezone') !== '—' ? cfg('date.timezone') : 'Asia/Shanghai (默认)') ?></dd></div>
+      <div class="kv"><dt class="dt">显示错误 display_errors</dt><dd class="dd"><?= badge(in_array(strtolower(trim($iniDisplayErrors)), ['1','on','true','yes'], true), '开', '关') ?></dd></div>
+      <div class="kv"><dt class="dt">短标签 short_open_tag</dt><dd class="dd"><?= cfg_bool('short_open_tag') ?></dd></div>
+      <div class="kv"><dt class="dt">远程文件 allow_url_fopen</dt><dd class="dd"><?= cfg_bool('allow_url_fopen') ?></dd></div>
+      <div class="kv"><dt class="dt">远程包含 allow_url_include</dt><dd class="dd"><?= cfg_bool('allow_url_include') ?></dd></div>
+      <div class="kv"><dt class="dt">自动启动 session</dt><dd class="dd"><?= cfg_bool('session.auto_start') ?></dd></div>
+      <div class="kv"><dt class="dt">临时目录 upload_tmp_dir</dt><dd class="dd"><?= e(cfg('upload_tmp_dir')) ?></dd></div>
+      <div class="kv"><dt class="dt">包含路径 include_path</dt><dd class="dd"><?= e(cfg('include_path')) ?></dd></div>
+      <div class="kv"><dt class="dt">Cookie 支持</dt><dd class="dd"><?= badge(count($_COOKIE) >= 0, '支持', '不支持') ?></dd></div>
+      <div class="kv wide"><dt class="dt">被禁用的函数 disable_functions</dt>
+        <dd class="dd" style="word-break:break-all"><?= $disabled !== '' ? e(str_replace(',', ', ', $disabled)) : badge(true, '无（全部可用）', '') ?></dd>
+      </div>
+    </dl>
+  </section>
+
+  <!-- 已加载扩展 -->
+  <section class="card sec" id="sec-ext">
+    <h2>PHP 已加载扩展（<?= count($extensions) ?>）</h2>
+    <div class="chips">
+      <?php foreach ($extensions as $ext): ?>
+      <span class="chip"><?= e($ext) ?></span>
+      <?php endforeach; ?>
+    </div>
+  </section>
+
+  <!-- 组件支持 -->
+  <section class="card sec" id="sec-comp">
+    <h2>组件 / 扩展支持</h2>
+    <dl class="grid">
+      <div class="kv"><dt class="dt">cURL</dt><dd class="dd"><?= ext_ok('curl') ?></dd></div>
+      <div class="kv"><dt class="dt">GD 图像库</dt><dd class="dd"><?= ext_ok('gd') ?></dd></div>
+      <div class="kv"><dt class="dt">mbstring</dt><dd class="dd"><?= ext_ok('mbstring') ?></dd></div>
+      <div class="kv"><dt class="dt">OpenSSL</dt><dd class="dd"><?= ext_ok('openssl') ?></dd></div>
+      <div class="kv"><dt class="dt">Zlib 压缩</dt><dd class="dd"><?= ext_ok('zlib') ?></dd></div>
+      <div class="kv"><dt class="dt">BCMath 高精度</dt><dd class="dd"><?= ext_ok('bcmath') ?></dd></div>
+      <div class="kv"><dt class="dt">Intl 国际化</dt><dd class="dd"><?= ext_ok('intl') ?></dd></div>
+      <div class="kv"><dt class="dt">fileinfo</dt><dd class="dd"><?= ext_ok('fileinfo') ?></dd></div>
+      <div class="kv"><dt class="dt">iconv 编码转换</dt><dd class="dd"><?= fn_ok('iconv') ?></dd></div>
+      <div class="kv"><dt class="dt">XML</dt><dd class="dd"><?= ext_ok('libxml') ?></dd></div>
+      <div class="kv"><dt class="dt">Zip 压缩包</dt><dd class="dd"><?= ext_ok('zip') ?></dd></div>
+      <div class="kv"><dt class="dt">Session 会话</dt><dd class="dd"><?= fn_ok('session_start') ?></dd></div>
+      <div class="kv"><dt class="dt">FTP</dt><dd class="dd"><?= fn_ok('ftp_login') ?></dd></div>
+      <div class="kv"><dt class="dt">Sockets</dt><dd class="dd"><?= ext_ok('sockets') ?></dd></div>
+      <div class="kv"><dt class="dt">POSIX</dt><dd class="dd"><?= ext_ok('posix') ?></dd></div>
+      <div class="kv"><dt class="dt">Tokenizer</dt><dd class="dd"><?= ext_ok('tokenizer') ?></dd></div>
+      <div class="kv"><dt class="dt">Calendar 历法</dt><dd class="dd"><?= fn_ok('cal_days_in_month') ?></dd></div>
+      <div class="kv"><dt class="dt">imap 邮件协议</dt><dd class="dd"><?= ext_ok('imap') ?></dd></div>
+      <div class="kv"><dt class="dt">LDAP 目录</dt><dd class="dd"><?= ext_ok('ldap') ?></dd></div>
+      <div class="kv"><dt class="dt">GMP 数学</dt><dd class="dd"><?= ext_ok('gmp') ?></dd></div>
+    </dl>
+  </section>
+
+  <!-- 数据库支持 -->
+  <section class="card sec" id="sec-db">
+    <h2>数据库 / 缓存支持</h2>
+    <dl class="grid">
+      <div class="kv"><dt class="dt">MySQL (mysqli)</dt><dd class="dd"><?= ext_ok('mysqli') ?></dd></div>
+      <div class="kv"><dt class="dt">MySQL (PDO)</dt><dd class="dd"><?= badge(in_array('mysql', $pdoDrivers, true)) ?></dd></div>
+      <div class="kv"><dt class="dt">PostgreSQL (pgsql)</dt><dd class="dd"><?= ext_ok('pgsql') ?></dd></div>
+      <div class="kv"><dt class="dt">PostgreSQL (PDO)</dt><dd class="dd"><?= badge(in_array('pgsql', $pdoDrivers, true)) ?></dd></div>
+      <div class="kv"><dt class="dt">SQLite3</dt><dd class="dd"><?= ext_ok('sqlite3') ?></dd></div>
+      <div class="kv"><dt class="dt">PDO SQLite</dt><dd class="dd"><?= badge(in_array('sqlite', $pdoDrivers, true)) ?></dd></div>
+      <div class="kv"><dt class="dt">Redis</dt><dd class="dd"><?= ext_ok('redis') ?></dd></div>
+      <div class="kv"><dt class="dt">MongoDB</dt><dd class="dd"><?= ext_ok('mongodb') ?></dd></div>
+      <div class="kv"><dt class="dt">Memcached</dt><dd class="dd"><?= ext_ok('memcached') ?></dd></div>
+      <div class="kv"><dt class="dt">PDO 可用驱动</dt><dd class="dd"><?= e($pdoDrivers ? implode(', ', $pdoDrivers) : '—') ?></dd></div>
+    </dl>
+  </section>
+
+  <!-- 页脚 -->
+  <div class="foot">
     <?php
-    if(function_exists("mysql_get_server_info")) {
-        $s = @mysql_get_server_info();
-        $s = $s ? '&nbsp; mysql_server 版本：'.$s : '';
-	    $c = '&nbsp; mysql_client 版本：'.@mysql_get_client_info();
-        echo $s;
-    }
-    ?>
-	</td>
-    <td width="32%">ODBC 数据库：</td>
-    <td width="18%"><?php echo isfun("odbc_close");?></td>
-  </tr>
-  <tr>
-    <td>Oracle 数据库：</td>
-    <td><?php echo isfun("ora_close");?></td>
-    <td>SQL Server 数据库：</td>
-    <td><?php echo isfun("mssql_close");?></td>
-  </tr>
-  <tr>
-    <td>dBASE 数据库：</td>
-    <td><?php echo isfun("dbase_close");?></td>
-    <td>mSQL 数据库：</td>
-    <td><?php echo isfun("msql_close");?></td>
-  </tr>
-  <tr>
-    <td>SQLite 数据库：</td>
-    <td><?php if(extension_loaded('sqlite3')) {$sqliteVer = SQLite3::version();echo '<font color=green>√</font>　';echo "SQLite3　Ver ";echo $sqliteVer[versionString];}else {echo isfun("sqlite_close");if(isfun("sqlite_close") == '<font color="green">√</font>') {echo "&nbsp; 版本： ".@sqlite_libversion();}}?></td>
-    <td>Hyperwave 数据库：</td>
-    <td><?php echo isfun("hw_close");?></td>
-  </tr>
-  <tr>
-    <td>Postgre SQL 数据库：</td>
-    <td><?php echo isfun("pg_close"); ?></td>
-    <td>Informix 数据库：</td>
-    <td><?php echo isfun("ifx_close");?></td>
-  </tr>
-  <tr>
-    <td>DBA 数据库：</td>
-    <td><?php echo isfun("dba_close");?></td>
-    <td>DBM 数据库：</td>
-    <td><?php echo isfun("dbmclose");?></td>
-  </tr>    
-  <tr>
-    <td>FilePro 数据库：</td>
-    <td><?php echo isfun("filepro_fieldcount");?></td>
-    <td>SyBase 数据库：</td>
-    <td><?php echo isfun("sybase_close");?></td>
-  </tr> 
-</table>
+      $runTime = sprintf('%.4f', microtime(true) - $timeStart);
+      $memUsage = function_exists('memory_get_usage') ? round(memory_get_usage() / 1048576, 2) . ' MB' : '—';
+    ?>
+    <div><?= e(PROBE_TITLE) ?> <?= e(PROBE_VERSION) ?> · 现代重制版（PHP 8）</div>
+    <div style="margin-top:4px">Processed in <?= e($runTime) ?> s · <?= e($memUsage) ?> memory</div>
+    <div style="margin-top:4px"><a href="<?= e($self) ?>">返回顶部</a></div>
+  </div>
 
-<a name="w_performance"></a><a name="bottom"></a>
-<form action="<?php echo $_SERVER[PHP_SELF]."#bottom";?>" method="post">
-<!--服务器性能检测-->
-<table>
-  <tr><th colspan="5">服务器性能检测</th></tr>
-  <tr align="center">
-    <td width="19%">参照对象</td>
-    <td width="17%">整数运算能力检测<br />(1+1运算300万次)</td>
-    <td width="17%">浮点运算能力检测<br />(圆周率开平方300万次)</td>
-    <td width="17%">数据I/O能力检测<br />(读取10K文件1万次)</td>
-    <td width="30%">CPU信息</td>
-  </tr>
-  <tr align="center">
-    <td align="left">美国 LinodeVPS</td>
-    <td>0.357秒</td>
-    <td>0.802秒</td>
-    <td>0.023秒</td>
-    <td align="left">4 x Xeon L5520 @ 2.27GHz</td>
-  </tr> 
-  <tr align="center">
-    <td align="left">美国 PhotonVPS.com</td>
-    <td>0.431秒</td>
-    <td>1.024秒</td>
-    <td>0.034秒</td>
-    <td align="left">8 x Xeon E5520 @ 2.27GHz</td>
-  </tr>
-  <tr align="center">
-    <td align="left">德国 SpaceRich.com</td>
-    <td>0.421秒</td>
-    <td>1.003秒</td>
-    <td>0.038秒</td>
-    <td align="left">4 x Core i7 920 @ 2.67GHz</td>
-  </tr>
-  <tr align="center">
-    <td align="left">美国 RiZie.com</td>
-    <td>0.521秒</td>
-    <td>1.559秒</td>
-    <td>0.054秒</td>
-    <td align="left">2 x Pentium4 3.00GHz</td>
-  </tr>
-  <tr align="center">
-    <td align="left">埃及 CitynetHost.com</a></td>
-    <td>0.343秒</td>
-    <td>0.761秒</td>
-    <td>0.023秒</td>
-    <td align="left">2 x Core2Duo E4600 @ 2.40GHz</td>
-  </tr>
-  <tr align="center">
-    <td align="left">美国 IXwebhosting.com</td>
-    <td>0.535秒</td>
-    <td>1.607秒</td>
-    <td>0.058秒</td>
-    <td align="left">4 x Xeon E5530 @ 2.40GHz</td>
-  </tr>
-  <tr align="center">
-    <td>本台服务器</td>
-    <td><?php echo $valInt;?><br /><input class="btn" name="act" type="submit" value="整型测试" /></td>
-    <td><?php echo $valFloat;?><br /><input class="btn" name="act" type="submit" value="浮点测试" /></td>
-    <td><?php echo $valIo;?><br /><input class="btn" name="act" type="submit" value="IO测试" /></td>
-    <td></td>
-  </tr>
-</table>
-<input type="hidden" name="pInt" value="<?php echo $valInt;?>" />
-<input type="hidden" name="pFloat" value="<?php echo $valFloat;?>" />
-<input type="hidden" name="pIo" value="<?php echo $valIo;?>" />
+</div>
 
-<a name="w_networkspeed"></a>
-<!--网络速度测试-->
-<table>
-	<tr><th colspan="3">网络速度测试</th></tr>
-  <tr>
-    <td width="19%" align="center"><input name="act" type="submit" class="btn" value="开始测试" />
-        <br />
-	向客户端传送1000k字节数据<br />
-	带宽比例按理想值计算
-	</td>
-    <td width="81%" align="center" >
+<script>
+(function () {
+  "use strict";
+  var SELF = <?= json_encode($self, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
+  var $ = function (id) { return document.getElementById(id); };
 
-  <table align="center" width="550" border="0" cellspacing="0" cellpadding="0" >
-    <tr >
-    <td height="15" width="50">带宽</td>
-	<td height="15" width="50">1M</td>
-    <td height="15" width="50">2M</td>
-    <td height="15" width="50">3M</td>
-    <td height="15" width="50">4M</td>
-    <td height="15" width="50">5M</td>
-    <td height="15" width="50">6M</td>
-    <td height="15" width="50">7M</td>
-    <td height="15" width="50">8M</td>
-    <td height="15" width="50">9M</td>
-    <td height="15" width="50">10M</td>
-    </tr>
-   <tr>
-    <td colspan="11" class="suduk" ><table align="center" width="550" border="0" cellspacing="0" cellpadding="0" height="8" class="suduk">
-    <tr>
-      <td class="sudu"  width="<?php 
-	if(preg_match("/[^\d-., ]/",$speed))
-		{
-			echo "0";
-		}
-	else{
-			echo 550*($speed/11000);
-		} 
-		?>"></td>
-      <td class="suduk" width="<?php 
-	if(preg_match("/[^\d-., ]/",$speed))
-		{
-			echo "550";
-		}
-	else{
-			echo 550-550*($speed/11000);
-		} 
-		?>"></td>
-    </tr>
-    </table>
-   </td>
-  </tr>
-  </table>
-  <?php echo (isset($_GET['speed']))?"下载1000KB数据用时 <font color='#cc0000'>".$_GET['speed']."</font> 毫秒，下载速度："."<font color='#cc0000'>".$speed."</font>"." kb/s，需测试多次取平均值，超过10M直接看下载速度":"<font color='#cc0000'>&nbsp;未探测&nbsp;</font>" ?>
+  function setText(id, v) { var el = $(id); if (el) el.textContent = v; }
 
-    </td>
-  </tr>
-</table>
+  function barColor(p) { return p >= 85 ? 'r' : (p >= 60 ? 'y' : 'g'); }
 
-<a name="w_MySQL"></a>
-<!--MySQL数据库连接检测-->
-<table>
-	<tr><th colspan="3">MySQL数据库连接检测</th></tr>
-  <tr>
-    <td width="15%"></td>
-    <td width="60%">
-      地址：<input type="text" name="host" value="localhost" size="10" />
-      端口：<input type="text" name="port" value="3306" size="10" />
-      用户名：<input type="text" name="login" size="10" />
-      密码：<input type="password" name="password" size="10" />
-    </td>
-    <td width="25%">
-      <input class="btn" type="submit" name="act" value="MySQL检测" />
-    </td>
-  </tr>
-</table>
-  <?php
-  if ($_POST['act'] == 'MySQL检测') {
-  	if(function_exists("mysql_close")==1) {
-  		$link = @mysql_connect($host.":".$port,$login,$password);
-  		if ($link){
-  			echo "<script>alert('连接到MySql数据库正常')</script>";
-  		} else {
-  			echo "<script>alert('无法连接到MySql数据库！')</script>";
-  		}
-  	} else {
-  		echo "<script>alert('服务器不支持MySQL数据库！')</script>";
-  	}
-  }
-	?>
-	
-<a name="w_function"></a>
-<!--函数检测-->
-<table>
-	<tr><th colspan="3">函数检测</th></tr>
-  <tr>
-    <td width="15%"></td>
-    <td width="60%">
-      请输入您要检测的函数：
-      <input type="text" name="funName" size="50" />
-    </td>
-    <td width="25%">
-      <input class="btn" type="submit" name="act" align="right" value="函数检测" />
-    </td>
-  </tr>
-  <?php
-  if ($_POST['act'] == '函数检测') {
-  	echo "<script>alert('$funRe')</script>";
-  }
-  ?>
-</table>
+  function setBar(id, pct) {
+    var el = $(id);
+    if (!el) return;
+    pct = Math.max(0, Math.min(100, pct || 0));
+    el.style.width = pct + '%';
+    el.className = barColor(pct);
+  }
 
-<a name="w_mail"></a>
-<!--邮件发送检测-->
-<table>
-  <tr><th colspan="3">邮件发送检测</th></tr>
-  <tr>
-    <td width="15%"></td>
-    <td width="60%">
-      请输入您要检测的邮件地址：
-      <input type="text" name="mailAdd" size="50" />
-    </td>
-    <td width="25%">
-    <input class="btn" type="submit" name="act" value="邮件检测" />
-    </td>
-  </tr>
-  <?php
-  if ($_POST['act'] == '邮件检测') {
-  	echo "<script>alert('$mailRe')</script>";
-  }
-  ?>
-</table>
-</form>
-
-	<table>
-		<tr>
-			<td class="w_foot"><A HREF="http://www.Yahei.Net" target="_blank"><?php echo $title.$version;?></A></td>
-			<td class="w_foot"><?php $run_time = sprintf('%0.4f', microtime_float() - $time_start);?>Processed in <?php echo $run_time?> seconds. <?php echo memory_usage();?> memory usage.</td>
-			<td class="w_foot"><a href="#w_top">返回顶部</a></td>
-		</tr>
-	</table>
+  // 与 PHP fmt_bytes 对齐
+  function fmtBytes(b) {
+    if (b === null || b === undefined || isNaN(b)) return '—';
+    var u = ['B','KB','MB','GB','TB','PB'], i = 0;
+    b = Number(b);
+    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+    return (i === 0 ? Math.round(b) : b.toFixed(2)) + ' ' + u[i];
+  }
 
-</div>
-</body>
-</html>
+  // 网卡实时速度：差分累计值 / 时间
+  var netPrev = {}, netTimePrev = 0;
+  function renderNet(list) {
+    if (!Array.isArray(list) || list.length === 0) return;
+    var now = Date.now();
+    var dt = netTimePrev ? (now - netTimePrev) / 1000 : 1;
+    list.forEach(function (n, i) {
+      var prev = netPrev[n.name];
+      if (prev) {
+        var rxs = (n.rx - prev.rx) / dt;
+        var txs = (n.tx - prev.tx) / dt;
+        var rxCell = document.querySelector('[data-net-rx="' + i + '"]');
+        var txCell = document.querySelector('[data-net-tx="' + i + '"]');
+        if (rxCell) rxCell.textContent = (rxs > 0 ? fmtBytes(rxs) : '0 B') + '/s';
+        if (txCell) txCell.textContent = (txs > 0 ? fmtBytes(txs) : '0 B') + '/s';
+      }
+      netPrev[n.name] = { rx: n.rx, tx: n.tx };
+      var tR = document.querySelector('[data-net-total-rx="' + i + '"]');
+      var tT = document.querySelector('[data-net-total-tx="' + i + '"]');
+      if (tR) tR.textContent = fmtBytes(n.rx);
+      if (tT) tT.textContent = fmtBytes(n.tx);
+    });
+    netTimePrev = now;
+  }
+
+  // CPU 显示做指数滑动平均（EMA）：数据仍是真实的区间均值，
+  // 平滑的是视觉上的秒级跳变（空闲 CPU 本来就在 0~几% 间真实波动）
+  var cpuEma = null;
+  function renderCpu(cpu) {
+    if (!cpu) return;
+    var total = cpu.total;
+    if (total === undefined || total === null) return;
+    cpuEma = (cpuEma === null) ? total : cpuEma * 0.6 + total * 0.4;
+    var sm = Math.round(cpuEma * 10) / 10;
+    setText('cpu-total', total);
+    setText('stat-cpu', sm + '%');
+    setBar('bar-cpu', sm);
+  }
+
+  // 磁盘 I/O 吞吐（Linux）
+  function renderIo(io) {
+    if (!io) return;
+    if (io.read !== undefined) setText('io-read', fmtBytes(io.read) + '/s');
+    if (io.write !== undefined) setText('io-write', fmtBytes(io.write) + '/s');
+    if (io.devices) {
+      Object.keys(io.devices).forEach(function (dev) {
+        var r = document.querySelector('[data-io-read="' + dev + '"]');
+        var w = document.querySelector('[data-io-write="' + dev + '"]');
+        if (r) r.textContent = fmtBytes(io.devices[dev].read) + '/s';
+        if (w) w.textContent = fmtBytes(io.devices[dev].write) + '/s';
+      });
+    }
+  }
+
+  function tick() {
+    fetch(SELF + '?act=rt', { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.ok) throw new Error('bad payload');
+        setText('rt-time', '时间 ' + d.time);
+        setText('uptime', d.uptime); setText('stat-uptime', d.uptime);
+        if (Array.isArray(d.load) && d.load.length) {
+          setText('loadavg', d.load.join(' / ')); setText('stat-load', d.load.join(' '));
+        }
+        renderCpu(d.cpu);
+        renderIo(d.io);
+
+        var m = d.mem;
+        if (m && m.total) {
+          setText('mem-used', fmtBytes(m.used));
+          setText('mem-free', fmtBytes(m.free));
+          setText('mem-cache', fmtBytes(m.cached));
+          setText('mem-buf', fmtBytes(m.buffers));
+          setText('mem-pct', m.percent); setText('mem-real', m.realPercent);
+          setBar('bar-mem', m.percent);
+          setText('stat-mem', m.percent + '%');
+          if ($('swap-pct')) { setText('swap-pct', m.swapPercent); setBar('bar-swap', m.swapPercent); }
+        }
+        var dk = d.disk;
+        if (dk && dk.total) {
+          setText('disk-used', fmtBytes(dk.used));
+          setText('disk-free', fmtBytes(dk.free));
+          setText('disk-pct', dk.percent);
+          setBar('bar-disk', dk.percent);
+          setText('stat-disk', dk.percent + '%');
+        }
+        renderNet(d.net);
+        setLive(true);
+      })
+      .catch(function () { setLive(false); });
+  }
+
+  function setLive(on) {
+    var dot = $('live-dot');
+    var body = document.body;
+    if (on) { body.classList.remove('off'); if (dot) dot.title = '实时刷新中'; }
+    else { body.classList.add('off'); if (dot) dot.title = '刷新中断'; }
+  }
+
+  // 首次立即执行（带一次采样），随后每 2s 轮询（采样窗 = 轮询间隔）
+  tick();
+  setInterval(tick, 2000);
+})();
+</script>
+</body>
+</html>
