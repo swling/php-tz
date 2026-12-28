@@ -248,7 +248,9 @@ function disk_io_sample(): array
  *  缓存缺失/过期（>30s）时回退为单请求内 250ms 双采样，并写入快照供下次使用。 */
 function usage_metrics(int $micro = 250000): array
 {
-    $empty = ['cpu' => [], 'io' => ['read' => 0, 'write' => 0, 'devices' => []]];
+    $empty = ['cpu' => [], 'io' => [
+        'read' => 0, 'write' => 0, 'totalRead' => 0, 'totalWrite' => 0, 'devices' => [],
+    ]];
     if (PHP_OS_FAMILY !== 'Linux') {
         return $empty;
     }
@@ -300,19 +302,34 @@ function metrics_from_diff(array $cs1, array $io1, float $t1, array $cs2, array 
     $per = [];
     $totR = 0.0;
     $totW = 0.0;
+    $totRead = 0;
+    $totWrite = 0;
     foreach ($io2 as $name => $s2) {
+        // /proc/diskstats 的扇区读/写为开机以来累计值，直接作为总量输出
+        $totRead  += $s2['r'];
+        $totWrite += $s2['w'];
+        $r = 0.0;
+        $w = 0.0;
         $s1 = $io1[$name] ?? null;
-        if (!is_array($s1)) continue;
-        $r = max(0, $s2['r'] - $s1['r']) / $dt;
-        $w = max(0, $s2['w'] - $s1['w']) / $dt;
-        $totR += $r;
-        $totW += $w;
-        $per[$name] = ['read' => (int)round($r), 'write' => (int)round($w)];
+        if (is_array($s1)) {
+            $r = max(0, $s2['r'] - $s1['r']) / $dt;
+            $w = max(0, $s2['w'] - $s1['w']) / $dt;
+            $totR += $r;
+            $totW += $w;
+        }
+        $per[$name] = [
+            'read' => (int)round($r), 'write' => (int)round($w),
+            'totalRead' => $s2['r'], 'totalWrite' => $s2['w'],
+        ];
     }
 
     return [
         'cpu' => $cpu,
-        'io'  => ['read' => (int)round($totR), 'write' => (int)round($totW), 'devices' => $per],
+        'io'  => [
+            'read' => (int)round($totR), 'write' => (int)round($totW),
+            'totalRead' => $totRead, 'totalWrite' => $totWrite,
+            'devices' => $per,
+        ],
     ];
 }
 
@@ -665,8 +682,8 @@ a:hover{text-decoration:underline}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:14px}
 .stat{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px;box-shadow:var(--shadow)}
 .stat .k{color:var(--muted);font-size:12px}
-.stat .v{font-size:22px;font-weight:700;margin-top:4px;line-height:1.2}
-.stat .v.sm{font-size:18px;white-space:nowrap}
+.stat .v{font-size:22px;font-weight:700;margin-top:4px;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat .v.sm{font-size:18px}
 .stat .m{font-size:12px;color:var(--muted);margin-top:2px}
 
 /* 卡片 */
@@ -679,9 +696,14 @@ a:hover{text-decoration:underline}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0 28px;margin:0}
 .kv{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding:8px 0;border-bottom:1px dashed var(--line)}
 .kv:last-child{border-bottom:0}
-.kv .dt{color:var(--muted);flex:0 0 auto}
-.kv .dd{margin:0;text-align:right;word-break:break-all;font-variant-numeric:tabular-nums}
+.kv .dt{color:var(--muted);flex:0 0 auto;white-space:nowrap}
+.kv .dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.kv .dd .num{display:inline-block;min-width:9ch;text-align:right;white-space:nowrap}
 .kv.wide{grid-column:1/-1}
+
+/* 实时数值：等宽数字 + 不折行，避免刷新时行高/列宽跳动 */
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.usage .num{display:inline-block}
 
 /* 徽章 */
 .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.7}
@@ -698,7 +720,9 @@ a:hover{text-decoration:underline}
 /* 表格 */
 .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:10px;border:1px solid var(--line)}
 table{width:100%;border-collapse:collapse;font-size:13px;min-width:520px}
+table.fixed{table-layout:fixed}
 th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th.num,td.num{text-align:right;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
 th{background:color-mix(in srgb,var(--brand) 7%,var(--card));color:var(--muted);font-weight:600;position:sticky;top:0}
 tbody tr:last-child td{border-bottom:0}
 
@@ -793,7 +817,7 @@ tbody tr:last-child td{border-bottom:0}
 
     <!-- CPU -->
     <div style="margin-bottom:14px">
-      <div class="usage"><span class="big">CPU 使用率</span> — <span id="cpu-total">—</span>%</div>
+      <div class="usage"><span class="big">CPU 使用率</span> — <span id="cpu-total" class="num">—</span>%</div>
       <div class="bar"><i id="bar-cpu" class="g"></i></div>
       <?php if ($cpu && $osFamily === 'Linux'): ?>
       <dl class="grid" style="margin-top:10px">
@@ -807,15 +831,15 @@ tbody tr:last-child td{border-bottom:0}
     <!-- 内存 -->
     <div style="margin-bottom:14px">
       <div class="usage"><span class="big">物理内存</span>
-        已用 <span id="mem-used" class="big"><?= e(fmt_bytes($mem['used'] ?? null)) ?></span>
+        已用 <span id="mem-used" class="big num"><?= e(fmt_bytes($mem['used'] ?? null)) ?></span>
         / 共 <?= e(fmt_bytes($mem['total'] ?? null)) ?>
-        （<span id="mem-pct"><?= e((string)($mem['percent'] ?? 0)) ?></span>%）</div>
+        （<span id="mem-pct" class="num"><?= e((string)($mem['percent'] ?? 0)) ?></span>%）</div>
       <div class="bar"><i id="bar-mem" class="g" style="width:<?= e((string)($mem['percent'] ?? 0)) ?>%"></i></div>
       <dl class="grid" style="margin-top:8px">
-        <div class="kv"><dt class="dt">空闲</dt><dd class="dd"><span id="mem-free"><?= e(fmt_bytes($mem['free'] ?? null)) ?></span></dd></div>
-        <div class="kv"><dt class="dt">Cache</dt><dd class="dd"><span id="mem-cache"><?= e(fmt_bytes($mem['cached'] ?? null)) ?></span></dd></div>
-        <div class="kv"><dt class="dt">Buffers</dt><dd class="dd"><span id="mem-buf"><?= e(fmt_bytes($mem['buffers'] ?? null)) ?></span></dd></div>
-        <div class="kv"><dt class="dt">真实使用率</dt><dd class="dd"><span id="mem-real"><?= e((string)($mem['realPercent'] ?? 0)) ?></span>%</dd></div>
+        <div class="kv"><dt class="dt">空闲</dt><dd class="dd"><span id="mem-free" class="num"><?= e(fmt_bytes($mem['free'] ?? null)) ?></span></dd></div>
+        <div class="kv"><dt class="dt">Cache</dt><dd class="dd"><span id="mem-cache" class="num"><?= e(fmt_bytes($mem['cached'] ?? null)) ?></span></dd></div>
+        <div class="kv"><dt class="dt">Buffers</dt><dd class="dd"><span id="mem-buf" class="num"><?= e(fmt_bytes($mem['buffers'] ?? null)) ?></span></dd></div>
+        <div class="kv"><dt class="dt">真实使用率</dt><dd class="dd"><span id="mem-real" class="num"><?= e((string)($mem['realPercent'] ?? 0)) ?></span>%</dd></div>
       </dl>
     </div>
 
@@ -824,7 +848,7 @@ tbody tr:last-child td{border-bottom:0}
     <div style="margin-bottom:14px">
       <div class="usage"><span class="big">SWAP</span>
         已用 <?= e(fmt_bytes($mem['swapUsed'] ?? null)) ?> / 共 <?= e(fmt_bytes($mem['swapTotal'] ?? null)) ?>
-        （<span id="swap-pct"><?= e((string)($mem['swapPercent'] ?? 0)) ?></span>%）</div>
+        （<span id="swap-pct" class="num"><?= e((string)($mem['swapPercent'] ?? 0)) ?></span>%）</div>
       <div class="bar"><i id="bar-swap" class="y" style="width:<?= e((string)($mem['swapPercent'] ?? 0)) ?>%"></i></div>
     </div>
     <?php endif; ?>
@@ -832,9 +856,9 @@ tbody tr:last-child td{border-bottom:0}
     <!-- 磁盘 -->
     <div style="margin-bottom:14px">
       <div class="usage"><span class="big">磁盘</span>
-        已用 <span id="disk-used" class="big"><?= e(fmt_bytes($disk['used'] ?? null)) ?></span>
+        已用 <span id="disk-used" class="big num"><?= e(fmt_bytes($disk['used'] ?? null)) ?></span>
         / 共 <?= e(fmt_bytes($disk['total'] ?? null)) ?>
-        （<span id="disk-pct"><?= e((string)($disk['percent'] ?? 0)) ?></span>%）</div>
+        （<span id="disk-pct" class="num"><?= e((string)($disk['percent'] ?? 0)) ?></span>%）</div>
       <div class="bar"><i id="bar-disk" class="b" style="width:<?= e((string)($disk['percent'] ?? 0)) ?>%"></i></div>
       <div class="m" style="font-size:12px;color:var(--muted);margin-top:4px">可用 <span id="disk-free"><?= e(fmt_bytes($disk['free'] ?? null)) ?></span></div>
     </div>
@@ -844,19 +868,24 @@ tbody tr:last-child td{border-bottom:0}
     <div style="margin-bottom:14px">
       <div class="usage"><span class="big">磁盘 I/O</span></div>
       <dl class="grid" style="margin-top:8px">
-        <div class="kv"><dt class="dt">读取速率</dt><dd class="dd"><span id="io-read" class="big"><?= e(fmt_bytes($io['read'] ?? 0)) ?>/s</span></dd></div>
-        <div class="kv"><dt class="dt">写入速率</dt><dd class="dd"><span id="io-write" class="big"><?= e(fmt_bytes($io['write'] ?? 0)) ?>/s</span></dd></div>
+        <div class="kv"><dt class="dt">累计读取</dt><dd class="dd"><span id="io-total-read" class="big num"><?= e(fmt_bytes($io['totalRead'] ?? 0)) ?></span></dd></div>
+        <div class="kv"><dt class="dt">累计写入</dt><dd class="dd"><span id="io-total-write" class="big num"><?= e(fmt_bytes($io['totalWrite'] ?? 0)) ?></span></dd></div>
+        <div class="kv"><dt class="dt">读取速率</dt><dd class="dd"><span id="io-read" class="num"><?= e(fmt_bytes($io['read'] ?? 0)) ?>/s</span></dd></div>
+        <div class="kv"><dt class="dt">写入速率</dt><dd class="dd"><span id="io-write" class="num"><?= e(fmt_bytes($io['write'] ?? 0)) ?>/s</span></dd></div>
       </dl>
       <?php if (!empty($io['devices'])): ?>
       <div class="table-wrap" style="margin-top:8px">
-        <table>
-          <thead><tr><th>设备</th><th>读取</th><th>写入</th></tr></thead>
+        <table class="fixed">
+          <colgroup><col style="width:18%"><col style="width:20.5%"><col style="width:20.5%"><col style="width:20.5%"><col style="width:20.5%"></colgroup>
+          <thead><tr><th>设备</th><th class="num">累计读取</th><th class="num">累计写入</th><th class="num">读取速率</th><th class="num">写入速率</th></tr></thead>
           <tbody id="io-rows">
             <?php foreach ($io['devices'] as $dev => $v): ?>
             <tr>
               <td><?= e($dev) ?></td>
-              <td data-io-read="<?= e($dev) ?>"><?= e(fmt_bytes($v['read'])) ?>/s</td>
-              <td data-io-write="<?= e($dev) ?>"><?= e(fmt_bytes($v['write'])) ?>/s</td>
+              <td class="num" data-io-total-read="<?= e($dev) ?>"><?= e(fmt_bytes($v['totalRead'] ?? 0)) ?></td>
+              <td class="num" data-io-total-write="<?= e($dev) ?>"><?= e(fmt_bytes($v['totalWrite'] ?? 0)) ?></td>
+              <td class="num" data-io-read="<?= e($dev) ?>"><?= e(fmt_bytes($v['read'])) ?>/s</td>
+              <td class="num" data-io-write="<?= e($dev) ?>"><?= e(fmt_bytes($v['write'])) ?>/s</td>
             </tr>
             <?php endforeach; ?>
           </tbody>
@@ -868,8 +897,8 @@ tbody tr:last-child td{border-bottom:0}
 
     <!-- 负载 / 运行时长 -->
     <dl class="grid">
-      <div class="kv"><dt class="dt">系统平均负载</dt><dd class="dd"><span id="loadavg"><?= $load ? e(implode(' / ', $load)) : '—' ?></span></dd></div>
-      <div class="kv"><dt class="dt">已运行时间</dt><dd class="dd"><span id="uptime"><?= e($uptime) ?></span></dd></div>
+      <div class="kv"><dt class="dt">系统平均负载</dt><dd class="dd"><span id="loadavg" class="num"><?= $load ? e(implode(' / ', $load)) : '—' ?></span></dd></div>
+      <div class="kv"><dt class="dt">已运行时间</dt><dd class="dd"><span id="uptime" class="num"><?= e($uptime) ?></span></dd></div>
     </dl>
 
     <!-- 网卡流量 -->
@@ -877,16 +906,17 @@ tbody tr:last-child td{border-bottom:0}
     <div style="margin-top:16px">
       <div class="usage"><span class="big">网络流量</span></div>
       <div class="table-wrap" style="margin-top:8px">
-        <table>
-          <thead><tr><th>网卡</th><th>累计下行</th><th>实时下行</th><th>累计上行</th><th>实时上行</th></tr></thead>
+        <table class="fixed">
+          <colgroup><col style="width:18%"><col style="width:20.5%"><col style="width:20.5%"><col style="width:20.5%"><col style="width:20.5%"></colgroup>
+          <thead><tr><th>网卡</th><th class="num">累计下行</th><th class="num">实时下行</th><th class="num">累计上行</th><th class="num">实时上行</th></tr></thead>
           <tbody id="net-rows">
             <?php foreach ($net as $i => $n): ?>
             <tr>
               <td><?= e($n['name']) ?></td>
-              <td data-net-total-rx="<?= $i ?>"><?= e(fmt_bytes($n['rx'])) ?></td>
-              <td data-net-rx="<?= $i ?>">—</td>
-              <td data-net-total-tx="<?= $i ?>"><?= e(fmt_bytes($n['tx'])) ?></td>
-              <td data-net-tx="<?= $i ?>">—</td>
+              <td class="num" data-net-total-rx="<?= $i ?>"><?= e(fmt_bytes($n['rx'])) ?></td>
+              <td class="num" data-net-rx="<?= $i ?>">—</td>
+              <td class="num" data-net-total-tx="<?= $i ?>"><?= e(fmt_bytes($n['tx'])) ?></td>
+              <td class="num" data-net-tx="<?= $i ?>">—</td>
             </tr>
             <?php endforeach; ?>
           </tbody>
@@ -1057,17 +1087,24 @@ tbody tr:last-child td{border-bottom:0}
     setBar('bar-cpu', sm);
   }
 
-  // 磁盘 I/O 吞吐（Linux）
+  // 磁盘 I/O 累计总量与实时吞吐（Linux）
   function renderIo(io) {
     if (!io) return;
+    if (io.totalRead !== undefined) setText('io-total-read', fmtBytes(io.totalRead));
+    if (io.totalWrite !== undefined) setText('io-total-write', fmtBytes(io.totalWrite));
     if (io.read !== undefined) setText('io-read', fmtBytes(io.read) + '/s');
     if (io.write !== undefined) setText('io-write', fmtBytes(io.write) + '/s');
     if (io.devices) {
       Object.keys(io.devices).forEach(function (dev) {
+        var d = io.devices[dev];
+        var tr = document.querySelector('[data-io-total-read="' + dev + '"]');
+        var tw = document.querySelector('[data-io-total-write="' + dev + '"]');
         var r = document.querySelector('[data-io-read="' + dev + '"]');
         var w = document.querySelector('[data-io-write="' + dev + '"]');
-        if (r) r.textContent = fmtBytes(io.devices[dev].read) + '/s';
-        if (w) w.textContent = fmtBytes(io.devices[dev].write) + '/s';
+        if (tr) tr.textContent = fmtBytes(d.totalRead);
+        if (tw) tw.textContent = fmtBytes(d.totalWrite);
+        if (r) r.textContent = fmtBytes(d.read) + '/s';
+        if (w) w.textContent = fmtBytes(d.write) + '/s';
       });
     }
   }
